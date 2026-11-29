@@ -39,7 +39,7 @@ impl BlitzEventHandler for HostDioxusEventHandler {
         doc: &mut dyn Document,
         event_state: &mut EventState,
     ) {
-        let Ok(runtime) = std::panic::catch_unwind(dioxus_core::Runtime::current) else {
+        let Ok(runtime) = std::panic::catch_unwind(dioxus_vdom::Runtime::current) else {
             return;
         };
 
@@ -99,11 +99,11 @@ impl BlitzEventHandler for HostDioxusEventHandler {
                     .map(|blitz_traits::net::Entry { name, value }| {
                         let form_value = match value {
                             blitz_traits::net::EntryValue::String(s) => {
-                                dioxus::prelude::FormValue::Text(s.clone())
+                                FormValue::Text(s.clone())
                             }
                             blitz_traits::net::EntryValue::File(_)
                             | blitz_traits::net::EntryValue::EmptyFile => {
-                                dioxus::prelude::FormValue::File(None)
+                                FormValue::File(None)
                             }
                         };
                         (name.clone(), form_value)
@@ -130,7 +130,7 @@ impl BlitzEventHandler for HostDioxusEventHandler {
             return;
         };
 
-        let dx_event = dioxus_core::Event::new(event_data, event.bubbles);
+        let dx_event = dioxus_vdom::Event::new(event_data, event.bubbles);
         runtime.handle_event(event.name(), dx_event.clone(), id);
 
         if !dx_event.default_action_enabled() {
@@ -142,14 +142,14 @@ impl BlitzEventHandler for HostDioxusEventHandler {
     }
 }
 
-/// Extract Dioxus [`dioxus_core::ElementId`] from node's "data-dioxus-id" attribute.
-pub fn get_dioxus_id(node: &Node) -> Option<dioxus_core::ElementId> {
+/// Extract Dioxus [`dioxus_vdom::ElementId`] from node's "data-dioxus-id" attribute.
+pub fn get_dioxus_id(node: &Node) -> Option<dioxus_vdom::ElementId> {
     node.element_data()?
         .attrs
         .iter()
         .find(|attr| *attr.name.local == *"data-dioxus-id")
         .and_then(|attr| attr.value.parse::<usize>().ok())
-        .map(dioxus_core::ElementId::from_raw)
+        .map(dioxus_vdom::ElementId::from_raw)
 }
 
 /// Helper to find nearest Dioxus element ID and target NodeId for a given node
@@ -157,7 +157,7 @@ pub fn get_dioxus_id(node: &Node) -> Option<dioxus_core::ElementId> {
 pub fn find_dioxus_target(
     doc: &BaseDocument,
     node_id: NodeId,
-) -> Option<(dioxus_core::ElementId, NodeId)> {
+) -> Option<(dioxus_vdom::ElementId, NodeId)> {
     let mut current = Some(node_id);
     while let Some(id) = current {
         if let Some(node) = doc.get_node(id) {
@@ -346,9 +346,9 @@ pub fn dispatch_click(doc: &BaseDocument, node_id: NodeId, modifiers: Modifiers)
 
     let event_data = click_event_payload(target_node, modifiers);
     let platform_event = PlatformEventData::new(event_data);
-    let dx_event = dioxus_core::Event::new(Rc::new(platform_event) as Rc<dyn Any>, true);
+    let dx_event = dioxus_vdom::Event::new(Rc::new(platform_event) as Rc<dyn Any>, true);
 
-    if let Ok(runtime) = std::panic::catch_unwind(dioxus_core::Runtime::current) {
+    if let Ok(runtime) = std::panic::catch_unwind(dioxus_vdom::Runtime::current) {
         runtime.handle_event("click", dx_event, dioxus_id);
         true
     } else {
@@ -423,28 +423,28 @@ pub fn dispatch_click_rc(
         (old_dx, new_dx, click_dispatch)
     };
 
-    let Ok(runtime) = std::panic::catch_unwind(dioxus_core::Runtime::current) else {
+    let Ok(runtime) = std::panic::catch_unwind(dioxus_vdom::Runtime::current) else {
         return true;
     };
 
     if let Some(old_id) = old_dx {
         let platform_event = Rc::new(PlatformEventData::new(Box::new(())));
-        let dx_blur = dioxus_core::Event::new(platform_event.clone() as Rc<dyn Any>, false);
-        let dx_focusout = dioxus_core::Event::new(platform_event as Rc<dyn Any>, true);
+        let dx_blur = dioxus_vdom::Event::new(platform_event.clone() as Rc<dyn Any>, false);
+        let dx_focusout = dioxus_vdom::Event::new(platform_event as Rc<dyn Any>, true);
         runtime.handle_event("blur", dx_blur, old_id);
         runtime.handle_event("focusout", dx_focusout, old_id);
     }
     if let Some(new_id) = new_dx {
         let platform_event = Rc::new(PlatformEventData::new(Box::new(())));
-        let dx_focus = dioxus_core::Event::new(platform_event.clone() as Rc<dyn Any>, false);
-        let dx_focusin = dioxus_core::Event::new(platform_event as Rc<dyn Any>, true);
+        let dx_focus = dioxus_vdom::Event::new(platform_event.clone() as Rc<dyn Any>, false);
+        let dx_focusin = dioxus_vdom::Event::new(platform_event as Rc<dyn Any>, true);
         runtime.handle_event("focus", dx_focus, new_id);
         runtime.handle_event("focusin", dx_focusin, new_id);
     }
 
     if let Some((dioxus_id, ptr_data)) = click_dispatch {
         let platform_event = PlatformEventData::new(Box::new(ptr_data));
-        let dx_event = dioxus_core::Event::new(Rc::new(platform_event) as Rc<dyn Any>, true);
+        let dx_event = dioxus_vdom::Event::new(Rc::new(platform_event) as Rc<dyn Any>, true);
         runtime.handle_event("click", dx_event, dioxus_id);
     }
     true
@@ -475,18 +475,18 @@ pub fn dispatch_focus_with_options(
         None
     };
 
-    if let Ok(runtime) = std::panic::catch_unwind(dioxus_core::Runtime::current) {
+    if let Ok(runtime) = std::panic::catch_unwind(dioxus_vdom::Runtime::current) {
         if let Some(old_id) = old_dx {
             let platform_blur = Rc::new(PlatformEventData::new(Box::new(())));
-            let dx_blur = dioxus_core::Event::new(platform_blur.clone() as Rc<dyn Any>, false);
-            let dx_focusout = dioxus_core::Event::new(platform_blur as Rc<dyn Any>, true);
+            let dx_blur = dioxus_vdom::Event::new(platform_blur.clone() as Rc<dyn Any>, false);
+            let dx_focusout = dioxus_vdom::Event::new(platform_blur as Rc<dyn Any>, true);
             runtime.handle_event("blur", dx_blur, old_id);
             runtime.handle_event("focusout", dx_focusout, old_id);
         }
         let platform_event = Rc::new(PlatformEventData::new(Box::new(())));
-        let dx_focus = dioxus_core::Event::new(platform_event.clone() as Rc<dyn Any>, false);
+        let dx_focus = dioxus_vdom::Event::new(platform_event.clone() as Rc<dyn Any>, false);
         runtime.handle_event("focus", dx_focus, dioxus_id);
-        let dx_focusin = dioxus_core::Event::new(platform_event as Rc<dyn Any>, true);
+        let dx_focusin = dioxus_vdom::Event::new(platform_event as Rc<dyn Any>, true);
         runtime.handle_event("focusin", dx_focusin, dioxus_id);
         true
     } else {
@@ -526,18 +526,18 @@ pub fn dispatch_focus_rc(
         return raw_ok;
     };
 
-    if let Ok(runtime) = std::panic::catch_unwind(dioxus_core::Runtime::current) {
+    if let Ok(runtime) = std::panic::catch_unwind(dioxus_vdom::Runtime::current) {
         if let Some(old_id) = old_dx {
             let platform_blur = Rc::new(PlatformEventData::new(Box::new(())));
-            let dx_blur = dioxus_core::Event::new(platform_blur.clone() as Rc<dyn Any>, false);
-            let dx_focusout = dioxus_core::Event::new(platform_blur as Rc<dyn Any>, true);
+            let dx_blur = dioxus_vdom::Event::new(platform_blur.clone() as Rc<dyn Any>, false);
+            let dx_focusout = dioxus_vdom::Event::new(platform_blur as Rc<dyn Any>, true);
             runtime.handle_event("blur", dx_blur, old_id);
             runtime.handle_event("focusout", dx_focusout, old_id);
         }
         let platform_event = Rc::new(PlatformEventData::new(Box::new(())));
-        let dx_focus = dioxus_core::Event::new(platform_event.clone() as Rc<dyn Any>, false);
+        let dx_focus = dioxus_vdom::Event::new(platform_event.clone() as Rc<dyn Any>, false);
         runtime.handle_event("focus", dx_focus, dioxus_id);
-        let dx_focusin = dioxus_core::Event::new(platform_event as Rc<dyn Any>, true);
+        let dx_focusin = dioxus_vdom::Event::new(platform_event as Rc<dyn Any>, true);
         runtime.handle_event("focusin", dx_focusin, dioxus_id);
     }
     true
@@ -576,11 +576,11 @@ pub fn dispatch_input(doc: &mut BaseDocument, node_id: NodeId, value: &str) -> b
 
     let event_data = dioxus_native::synthetic_form_event(value, vec![]);
     let platform_event = Rc::new(PlatformEventData::new(event_data));
-    let dx_input = dioxus_core::Event::new(platform_event.clone() as Rc<dyn Any>, true);
+    let dx_input = dioxus_vdom::Event::new(platform_event.clone() as Rc<dyn Any>, true);
 
-    if let Ok(runtime) = std::panic::catch_unwind(dioxus_core::Runtime::current) {
+    if let Ok(runtime) = std::panic::catch_unwind(dioxus_vdom::Runtime::current) {
         runtime.handle_event("input", dx_input, dioxus_id);
-        let dx_change = dioxus_core::Event::new(platform_event as Rc<dyn Any>, true);
+        let dx_change = dioxus_vdom::Event::new(platform_event as Rc<dyn Any>, true);
         runtime.handle_event("change", dx_change, dioxus_id);
         true
     } else {
@@ -601,11 +601,11 @@ pub fn dispatch_input_rc(doc_rc: &Rc<RefCell<BaseDocument>>, node_id: NodeId, va
 
     let event_data = dioxus_native::synthetic_form_event(value, vec![]);
     let platform_event = Rc::new(PlatformEventData::new(event_data));
-    let dx_input = dioxus_core::Event::new(platform_event.clone() as Rc<dyn Any>, true);
+    let dx_input = dioxus_vdom::Event::new(platform_event.clone() as Rc<dyn Any>, true);
 
-    if let Ok(runtime) = std::panic::catch_unwind(dioxus_core::Runtime::current) {
+    if let Ok(runtime) = std::panic::catch_unwind(dioxus_vdom::Runtime::current) {
         runtime.handle_event("input", dx_input, dioxus_id);
-        let dx_change = dioxus_core::Event::new(platform_event as Rc<dyn Any>, true);
+        let dx_change = dioxus_vdom::Event::new(platform_event as Rc<dyn Any>, true);
         runtime.handle_event("change", dx_change, dioxus_id);
     }
     true
@@ -748,11 +748,11 @@ pub fn dispatch_key(
         && let Some(old_id) = old_focus
         && doc.get_focussed_node_id().is_none()
         && let Some((dioxus_id, _)) = find_dioxus_target(doc, old_id)
-        && let Ok(runtime) = std::panic::catch_unwind(dioxus_core::Runtime::current)
+        && let Ok(runtime) = std::panic::catch_unwind(dioxus_vdom::Runtime::current)
     {
         let platform_event = Rc::new(PlatformEventData::new(Box::new(())));
-        let dx_blur = dioxus_core::Event::new(platform_event.clone() as Rc<dyn Any>, false);
-        let dx_focusout = dioxus_core::Event::new(platform_event as Rc<dyn Any>, true);
+        let dx_blur = dioxus_vdom::Event::new(platform_event.clone() as Rc<dyn Any>, false);
+        let dx_focusout = dioxus_vdom::Event::new(platform_event as Rc<dyn Any>, true);
         runtime.handle_event("blur", dx_blur, dioxus_id);
         runtime.handle_event("focusout", dx_focusout, dioxus_id);
     }
@@ -832,11 +832,11 @@ pub fn dispatch_key_rc(
     };
 
     if let Some(dioxus_id) = escape_blur_dx
-        && let Ok(runtime) = std::panic::catch_unwind(dioxus_core::Runtime::current)
+        && let Ok(runtime) = std::panic::catch_unwind(dioxus_vdom::Runtime::current)
     {
         let platform_event = Rc::new(PlatformEventData::new(Box::new(())));
-        let dx_blur = dioxus_core::Event::new(platform_event.clone() as Rc<dyn Any>, false);
-        let dx_focusout = dioxus_core::Event::new(platform_event as Rc<dyn Any>, true);
+        let dx_blur = dioxus_vdom::Event::new(platform_event.clone() as Rc<dyn Any>, false);
+        let dx_focusout = dioxus_vdom::Event::new(platform_event as Rc<dyn Any>, true);
         runtime.handle_event("blur", dx_blur, dioxus_id);
         runtime.handle_event("focusout", dx_focusout, dioxus_id);
     }
@@ -1159,17 +1159,15 @@ pub fn dispatch_wheel(
         element: Default::default(),
     };
 
-    doc.handle_ui_event(UiEvent::Wheel(wheel_event));
+    doc.handle_ui_event(UiEvent::Wheel(wheel_event.clone()));
 
     if let Some((dioxus_id, _target_actual_id)) = find_dioxus_target(doc, resolved_nid)
-        && let Ok(runtime) = std::panic::catch_unwind(dioxus_core::Runtime::current)
+        && let Ok(runtime) = std::panic::catch_unwind(dioxus_vdom::Runtime::current)
     {
-        let platform_wheel = if let Some(node) = doc.get_node(resolved_nid) {
-            Rc::new(PlatformEventData::new(click_event_payload(node, modifiers)))
-        } else {
-            Rc::new(PlatformEventData::new(Box::new(())))
-        };
-        let dx_wheel = dioxus_core::Event::new(platform_wheel as Rc<dyn Any>, true);
+        let platform_wheel = Rc::new(PlatformEventData::new(Box::new(
+            dioxus_native::NativeWheelData::new(wheel_event),
+        )));
+        let dx_wheel = dioxus_vdom::Event::new(platform_wheel as Rc<dyn Any>, true);
         runtime.handle_event("wheel", dx_wheel, dioxus_id);
     }
 
@@ -1222,23 +1220,21 @@ pub fn dispatch_wheel_rc(
             element: Default::default(),
         };
 
-        doc.handle_ui_event(UiEvent::Wheel(wheel_event));
+        doc.handle_ui_event(UiEvent::Wheel(wheel_event.clone()));
 
         let wheel_dispatch = find_dioxus_target(&doc, resolved_nid).map(|(dioxus_id, _)| {
-            let platform_wheel = if let Some(node) = doc.get_node(resolved_nid) {
-                Rc::new(PlatformEventData::new(click_event_payload(node, modifiers)))
-            } else {
-                Rc::new(PlatformEventData::new(Box::new(())))
-            };
+            let platform_wheel = Rc::new(PlatformEventData::new(Box::new(
+                dioxus_native::NativeWheelData::new(wheel_event),
+            )));
             (dioxus_id, platform_wheel)
         });
         (resolved_nid, wheel_dispatch)
     };
 
     if let Some((dioxus_id, platform_wheel)) = wheel_dispatch
-        && let Ok(runtime) = std::panic::catch_unwind(dioxus_core::Runtime::current)
+        && let Ok(runtime) = std::panic::catch_unwind(dioxus_vdom::Runtime::current)
     {
-        let dx_wheel = dioxus_core::Event::new(platform_wheel as Rc<dyn Any>, true);
+        let dx_wheel = dioxus_vdom::Event::new(platform_wheel as Rc<dyn Any>, true);
         runtime.handle_event("wheel", dx_wheel, dioxus_id);
     }
 
@@ -1398,7 +1394,7 @@ mod tests {
             }
         }
 
-        let vdom = dioxus_core::VirtualDom::new(TestApp);
+        let vdom = dioxus_vdom::VirtualDom::new(TestApp);
         let mut dx_doc =
             dioxus_native::DioxusDocument::new(vdom, blitz_dom::DocumentConfig::default());
         dx_doc.initial_build();
@@ -1418,7 +1414,7 @@ mod tests {
 
         let send_key = |dx_doc: &mut dioxus_native::DioxusDocument, id: NodeId, key: &str| {
             let runtime = dx_doc.vdom.runtime();
-            let _guard = dioxus_core::RuntimeGuard::new(Rc::clone(&runtime));
+            let _guard = dioxus_vdom::RuntimeGuard::new(Rc::clone(&runtime));
             let mut inner = dx_doc.inner_mut();
             dispatch_key(&mut inner, Some(id), key, Modifiers::empty()).unwrap();
         };
@@ -1528,7 +1524,7 @@ mod tests {
             }
         }
 
-        let vdom = dioxus_core::VirtualDom::new(CaptureApp);
+        let vdom = dioxus_vdom::VirtualDom::new(CaptureApp);
         let mut dx_doc = dioxus_native::DioxusDocument::new(
             vdom,
             blitz_dom::DocumentConfig {
@@ -1551,7 +1547,7 @@ mod tests {
         let capture_nid = handle.node_id();
 
         let runtime = dx_doc.vdom.runtime();
-        let _guard = dioxus_core::RuntimeGuard::new(Rc::clone(&runtime));
+        let _guard = dioxus_vdom::RuntimeGuard::new(Rc::clone(&runtime));
 
         // 1. Pointer down inside #capture-box -> queues set_pointer_capture(1) without RefCell panic
         dispatch_pointer_down_rc(
@@ -1597,7 +1593,7 @@ mod tests {
             }
         }
 
-        let vdom = dioxus_core::VirtualDom::new(FocusApp);
+        let vdom = dioxus_vdom::VirtualDom::new(FocusApp);
         let mut dx_doc = dioxus_native::DioxusDocument::new(
             vdom,
             blitz_dom::DocumentConfig {
@@ -1623,7 +1619,7 @@ mod tests {
         };
 
         let runtime = dx_doc.vdom.runtime();
-        let _guard = dioxus_core::RuntimeGuard::new(Rc::clone(&runtime));
+        let _guard = dioxus_vdom::RuntimeGuard::new(Rc::clone(&runtime));
 
         // 1. Tab focuses #btn-a with keyboard modality -> focus_visible == true
         let focused = dispatch_key_rc(&doc_rc, None, "Tab", Modifiers::empty()).unwrap();
@@ -1666,7 +1662,7 @@ mod tests {
             }
         }
 
-        let vdom = dioxus_core::VirtualDom::new(InputApp);
+        let vdom = dioxus_vdom::VirtualDom::new(InputApp);
         let mut dx_doc = dioxus_native::DioxusDocument::new(
             vdom,
             blitz_dom::DocumentConfig {
@@ -1700,7 +1696,7 @@ mod tests {
         };
 
         let runtime = dx_doc.vdom.runtime();
-        let _guard = dioxus_core::RuntimeGuard::new(Rc::clone(&runtime));
+        let _guard = dioxus_vdom::RuntimeGuard::new(Rc::clone(&runtime));
 
         // Move caret to end of "abcd"
         #[cfg(target_os = "macos")]
