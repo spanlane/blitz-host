@@ -91,27 +91,27 @@ impl BlitzEventHandler for HostDioxusEventHandler {
                     data.value.clone(),
                     vec![],
                 )),
-            ) as Rc<dyn Any>),
+            )
+                as Rc<dyn Any>),
             DomEventData::Submit(data) => {
                 let values = data
                     .entries
                     .iter()
                     .map(|blitz_traits::net::Entry { name, value }| {
                         let form_value = match value {
-                            blitz_traits::net::EntryValue::String(s) => {
-                                FormValue::Text(s.clone())
-                            }
+                            blitz_traits::net::EntryValue::String(s) => FormValue::Text(s.clone()),
                             blitz_traits::net::EntryValue::File(_)
-                            | blitz_traits::net::EntryValue::EmptyFile => {
-                                FormValue::File(None)
-                            }
+                            | blitz_traits::net::EntryValue::EmptyFile => FormValue::File(None),
                         };
                         (name.clone(), form_value)
                     })
                     .collect::<Vec<_>>();
-                Some(Rc::new(PlatformEventData::new(
-                    dioxus_native::synthetic_form_event(String::new(), values),
-                )) as Rc<dyn Any>)
+                Some(
+                    Rc::new(PlatformEventData::new(dioxus_native::synthetic_form_event(
+                        String::new(),
+                        values,
+                    ))) as Rc<dyn Any>,
+                )
             }
             _ => None,
         };
@@ -395,7 +395,7 @@ pub fn dispatch_click_rc(
         let click_dispatch = find_dioxus_target(&doc, node_id).and_then(|(dx_id, target_nid)| {
             let (x, y) = get_node_center_coords(&doc, target_nid).unwrap_or((0.0, 0.0));
             let ptr_event = BlitzPointerEvent {
-                id: BlitzPointerId::Mouse,
+                id: BlitzPointerId::MOUSE,
                 is_primary: true,
                 coords: PointerCoords {
                     page_x: x,
@@ -855,7 +855,7 @@ fn build_pointer_event(
     modifiers: Modifiers,
 ) -> BlitzPointerEvent {
     BlitzPointerEvent {
-        id: BlitzPointerId::Mouse,
+        id: BlitzPointerId::MOUSE,
         is_primary: true,
         coords: PointerCoords {
             page_x: x,
@@ -1491,7 +1491,7 @@ mod tests {
                             }
                         },
                         onpointerdown: move |evt: Event<PointerData>| {
-                            let pid = evt.data().pointer_id();
+                            let pid = BlitzPointerId::from_i32(evt.data().pointer_id()).unwrap();
                             MOUNTED_SLIDER.with(|cell| {
                                 if let Some(h) = cell.borrow().as_ref() {
                                     let _ = h.set_pointer_capture(pid);
@@ -1549,7 +1549,7 @@ mod tests {
         let runtime = dx_doc.vdom.runtime();
         let _guard = dioxus_vdom::RuntimeGuard::new(Rc::clone(&runtime));
 
-        // 1. Pointer down inside #capture-box -> queues set_pointer_capture(1) without RefCell panic
+        // 1. Pointer down inside #capture-box -> queues set_pointer_capture without RefCell panic
         dispatch_pointer_down_rc(
             &doc_rc,
             Some(capture_nid),
@@ -1558,7 +1558,7 @@ mod tests {
             Modifiers::empty(),
         )
         .unwrap();
-        assert!(handle.has_pointer_capture(1));
+        assert!(handle.has_pointer_capture(BlitzPointerId::MOUSE));
 
         // 2. Pointer move far outside #capture-box bounds (over #outside-zone at 500, 400)
         dispatch_pointer_move_rc(&doc_rc, None, Some((500.0, 400.0)), Modifiers::empty()).unwrap();
@@ -1577,7 +1577,7 @@ mod tests {
         .unwrap();
         assert_eq!(UP_COUNT.load(Ordering::SeqCst), 1);
         assert_eq!(LOST_CAPTURE.load(Ordering::SeqCst), 1);
-        assert!(!handle.has_pointer_capture(1));
+        assert!(!handle.has_pointer_capture(BlitzPointerId::MOUSE));
     }
 
     #[test]
