@@ -9,7 +9,7 @@ homepage.workspace = true
 description = "Local IPC transport and discovery for blitz-host"
 
 [dependencies]
-blitz-host-protocol = { version = "0.3.10", path = "../blitz-host-protocol" }
+blitz-host-protocol = { version = "0.3.11", path = "../blitz-host-protocol" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 interprocess = "2.4.4"

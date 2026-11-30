@@ -9,17 +9,17 @@ homepage.workspace = true
 description = "Canonical facade, CLI, and host control plane for live Blitz desktop applications"
 
 [dependencies]
-blitz-host-protocol = { version = "0.3.10", path = "../blitz-host-protocol" }
-blitz-host-transport = { version = "0.3.10", path = "../blitz-host-transport" }
-blitz-host-bridge = { version = "0.3.10", path = "../blitz-host-bridge" }
-blitz-dom = { git = "https://github.com/techton7/blitz.git", tag = "techton-main-v0.3.11", default-features = false }
-blitz-traits = { git = "https://github.com/techton7/blitz.git", tag = "techton-main-v0.3.11" }
+blitz-host-protocol = { version = "0.3.11", path = "../blitz-host-protocol" }
+blitz-host-transport = { version = "0.3.11", path = "../blitz-host-transport" }
+blitz-host-bridge = { version = "0.3.11", path = "../blitz-host-bridge" }
+blitz-dom = { git = "https://github.com/techton7/blitz.git", tag = "techton-main-v0.3.12", default-features = false }
+blitz-traits = { git = "https://github.com/techton7/blitz.git", tag = "techton-main-v0.3.12" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
 # Optional Dioxus Native integration
 dioxus-vdom = { version = "0.8.0-alpha.4", optional = true }
-dioxus-native = { git = "https://github.com/techton7/blitz.git", tag = "techton-main-v0.3.11", optional = true, features = ["prelude"] }
+dioxus-native = { git = "https://github.com/techton7/blitz.git", tag = "techton-main-v0.3.12", optional = true, features = ["prelude"] }
 keyboard-types = { version = "0.8", optional = true }
 
 [features]
