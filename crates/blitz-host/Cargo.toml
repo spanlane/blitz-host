@@ -6,6 +6,9 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
+documentation = "https://docs.rs/blitz-host"
+readme = "../../README.md"
+exclude = [".github/**", "release-plz.toml"]
 description = "Canonical facade, CLI, and host control plane for live Blitz desktop applications"
 
 [dependencies]

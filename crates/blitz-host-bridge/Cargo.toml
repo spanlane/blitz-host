@@ -6,6 +6,9 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
+documentation = "https://docs.rs/blitz-host-bridge"
+readme = "../../README.md"
+exclude = [".github/**", "release-plz.toml"]
 description = "Runtime host bridge connecting live Blitz DOM and Winit to blitz-host"
 
 [dependencies]

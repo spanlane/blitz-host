@@ -1,9 +1,10 @@
 # blitz-host
 
-[![Release-plz](https://github.com/techton7/blitz-host/actions/workflows/release-plz.yml/badge.svg)](https://github.com/techton7/blitz-host/actions/workflows/release-plz.yml)
-[![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE)
-
 **Out-of-process control plane, live DOM inspection harness, and deterministic frame driver for Blitz & Dioxus Native desktop applications.**
+
+[![Crates.io](https://img.shields.io/crates/v/blitz-host.svg)](https://crates.io/crates/blitz-host)
+[![docs.rs](https://docs.rs/blitz-host/badge.svg)](https://docs.rs/blitz-host)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/techton7/blitz-host/blob/main/LICENSE-MIT)
 
 `blitz-host` provides an external control plane (comparable to Chrome DevTools Protocol or Playwright, but purpose-built for the native Blitz/Winit engine). It enables external test runners, CLI tools, and autonomous AI coding agents to attach to a running desktop application, inspect computed layout and semantic DOM trees, dispatch typed UI actions via native event plumbing, and deterministically synchronize with VSync frame execution.
 
@@ -23,20 +24,20 @@
 
 | Crate | Purpose | Dependencies |
 |---|---|---|
-| [`blitz-host`](crates/blitz-host) | **Canonical top-level facade, CLI binary (`blitz-host`), and host lifecycle coordinator** | `protocol`, `transport`, `bridge`, `blitz-dom` |
-| [`blitz-host-protocol`](crates/blitz-host-protocol) | Pure typed request/response schema (`Inspect`, `Act`, `Settle`, `SemanticNode`) | `serde`, `serde_json` only |
-| [`blitz-host-transport`](crates/blitz-host-transport) | Local UDS server, client, and discovery library | `blitz-host-protocol`, `serde`, `libc` |
-| [`blitz-host-bridge`](crates/blitz-host-bridge) | UI-thread adapter bridging `blitz_dom::BaseDocument` and frame-settle queues | `blitz-host-protocol`, `blitz-host-transport`, `blitz-dom` |
+| [`blitz-host`](https://github.com/techton7/blitz-host/tree/main/crates/blitz-host) | **Canonical top-level facade, CLI binary (`blitz-host`), and host lifecycle coordinator** | `protocol`, `transport`, `bridge`, `blitz-dom` |
+| [`blitz-host-protocol`](https://github.com/techton7/blitz-host/tree/main/crates/blitz-host-protocol) | Pure typed request/response schema (`Inspect`, `Act`, `Settle`, `SemanticNode`) | `serde`, `serde_json` only |
+| [`blitz-host-transport`](https://github.com/techton7/blitz-host/tree/main/crates/blitz-host-transport) | Local UDS server, client, and discovery library | `blitz-host-protocol`, `serde`, `libc` |
+| [`blitz-host-bridge`](https://github.com/techton7/blitz-host/tree/main/crates/blitz-host-bridge) | UI-thread adapter bridging `blitz_dom::BaseDocument` and frame-settle queues | `blitz-host-protocol`, `blitz-host-transport`, `blitz-dom` |
 
 ---
 
 ## Canonical CLI Control Tool: `blitz-host`
 
-Install or run the CLI directly from the `blitz-host` package:
+Because `blitz-host` currently depends on the `techton7/blitz` git repository (`tag = "techton-main-v0.3.13"`), install the CLI from GitHub or run it directly from a local checkout:
 
 ```bash
-# Install globally
-cargo install blitz-host
+# Install from GitHub
+cargo install --git https://github.com/techton7/blitz-host blitz-host
 
 # Or run from workspace
 cargo run -p blitz-host --bin blitz-host -- [SUBCOMMAND]
@@ -129,50 +130,39 @@ client.settle_until(Duration::from_secs(3), |snap| {
 
 ---
 
-## Host-Side Integration (`HostControl`)
+## Host-Side Integration (`BlitzHost`)
 
-Host applications can enable `blitz-host` debug control via the `HostControl` facade helper without manual socket or mutex boilerplate:
+Dioxus Native applications can enable `blitz-host` declaratively via the `BlitzHost` wrapper component without manual frame loops or socket boilerplate.
+
+> **Feature Requirement**: `BlitzHost` (and `blitz_host::dispatch`) requires enabling the `dioxus-native` feature on `blitz-host`:
+>
+> ```toml
+> [dependencies]
+> blitz-host = { git = "https://github.com/techton7/blitz-host", features = ["dioxus-native"] }
+> ```
 
 ```rust
-use blitz_host::HostControl;
+use blitz_host::BlitzHost;
+use dioxus_native::prelude::*;
 
 fn main() {
-    // 1. Starts UDS debug server (active by default in feature-enabled dev lane)
-    HostControl::init_global("my-app", env!("CARGO_PKG_VERSION"));
+    // Optional: explicitly register app metadata when running with debug control enabled
+    blitz_host::init_if_debug("my-app", env!("CARGO_PKG_VERSION"));
 
-
-    dioxus::launch(App);
+    dioxus_native::launch(App);
 }
 
 #[component]
 fn App() -> Element {
-    let mut live_handle = use_signal(|| None::<dioxus_native::NodeHandle>);
-
-    use_frame(move |info| {
-        // 2. Service control requests on the UI thread holding the document
-        if let Some(handle) = live_handle() {
-            HostControl::service_global_frame(&handle.doc(), info.frame_count, |req, doc| {
-                HostControl::handle_action_click(req, doc, |d, nid| {
-                    blitz_host::dispatch::dispatch_click(
-                        d,
-                        blitz_dom::NodeId::from_u64(nid),
-                        keyboard_types::Modifiers::empty(),
-                    )
-                })
-            });
-        }
-    });
-
     rsx! {
-        div {
-            onmounted: move |evt| {
-                live_handle.set(evt.downcast::<dioxus_native::NodeHandle>().cloned());
-            },
-            ...
+        BlitzHost {
+            // Your Dioxus Native UI here
         }
     }
 }
 ```
+
+For non-Dioxus Blitz hosts, use `HostControl::init_global(...)` and `HostControl::service_global_frame(...)` directly inside your own window redraw loop.
 
 ---
 
@@ -180,7 +170,7 @@ fn App() -> Element {
 
 Licensed under either of:
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
-- MIT license ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
+- Apache License, Version 2.0 ([LICENSE-APACHE](https://github.com/techton7/blitz-host/blob/main/LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
+- MIT license ([LICENSE-MIT](https://github.com/techton7/blitz-host/blob/main/LICENSE-MIT) or http://opensource.org/licenses/MIT)
 
 at your option.
