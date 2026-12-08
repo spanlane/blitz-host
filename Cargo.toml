@@ -11,9 +11,9 @@ members = [
 version = "0.3.12"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-authors = ["Techton <contact@techton.io>"]
-repository = "https://github.com/techton7/blitz-host"
-homepage = "https://github.com/techton7/blitz-host"
+authors = ["SpanLane Contributors"]
+repository = "https://github.com/spanlane/blitz-host"
+homepage = "https://github.com/spanlane/blitz-host"
 
 [profile.dev]
 debug = "line-tables-only"
