@@ -16,8 +16,8 @@ blitz-host-protocol = { version = "0.3.12", path = "../blitz-host-protocol" }
 blitz-host-transport = { version = "0.3.12", path = "../blitz-host-transport" }
 blitz-dom = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.13", default-features = false }
 blitz-paint = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.13", default-features = false, features = ["svg"] }
-anyrender = "0.15.0"
-anyrender_vello_cpu = "0.19.0"
+anyrender = "0.16.0"
+anyrender_vello_cpu = "0.20.0"
 peniko = "0.6.0"
 png = "0.17"
 

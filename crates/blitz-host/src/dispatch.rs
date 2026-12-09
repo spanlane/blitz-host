@@ -19,7 +19,7 @@ pub use blitz_traits::events::MouseEventButton;
 use blitz_traits::events::{
     BlitzKeyEvent, BlitzPointerEvent, BlitzPointerId, BlitzWheelDelta, BlitzWheelEvent,
     BlitzWheelPhase, BlitzWheelSource, DomEvent, DomEventData, EventState, KeyState,
-    MouseEventButtons, PointerCoords, UiEvent,
+    MouseEventButtons, PointerCoords, UiEvent, UiEventData,
 };
 use dioxus_native::prelude::*;
 
@@ -738,10 +738,10 @@ pub fn dispatch_key(
         let mut driver = EventDriver::new(doc, HostDioxusEventHandler { doc_handle: None });
         #[cfg(target_os = "macos")]
         if let Some(cmd) = apple_cmd {
-            driver.handle_ui_event(UiEvent::AppleStandardKeybinding(SmolStr::new_static(cmd)));
+            driver.handle_ui_event(UiEvent::untimed(UiEventData::AppleStandardKeybinding(SmolStr::new_static(cmd))));
         }
-        driver.handle_ui_event(UiEvent::KeyDown(key_down));
-        driver.handle_ui_event(UiEvent::KeyUp(key_up));
+        driver.handle_ui_event(UiEvent::untimed(UiEventData::KeyDown(key_down)));
+        driver.handle_ui_event(UiEvent::untimed(UiEventData::KeyUp(key_up)));
     }
 
     if key == Key::Named(NamedKey::Escape)
@@ -809,12 +809,12 @@ pub fn dispatch_key_rc(
         );
         #[cfg(target_os = "macos")]
         if let Some(cmd) = apple_cmd {
-            driver.handle_ui_event(UiEvent::AppleStandardKeybinding(SmolStr::new_static(cmd)));
+            driver.handle_ui_event(UiEvent::untimed(UiEventData::AppleStandardKeybinding(SmolStr::new_static(cmd))));
         }
         #[cfg(not(target_os = "macos"))]
         let _ = apple_cmd;
-        driver.handle_ui_event(UiEvent::KeyDown(key_down));
-        driver.handle_ui_event(UiEvent::KeyUp(key_up));
+        driver.handle_ui_event(UiEvent::untimed(UiEventData::KeyDown(key_down)));
+        driver.handle_ui_event(UiEvent::untimed(UiEventData::KeyUp(key_up)));
     }
 
     let (escape_blur_dx, final_focus) = {
@@ -895,7 +895,7 @@ pub fn dispatch_pointer_move(
 
     {
         let mut driver = EventDriver::new(doc, HostDioxusEventHandler { doc_handle: None });
-        driver.handle_ui_event(UiEvent::PointerMove(ptr_event));
+        driver.handle_ui_event(UiEvent::untimed(UiEventData::PointerMove(ptr_event)));
     }
 
     let resolved_nid = doc
@@ -935,7 +935,7 @@ pub fn dispatch_pointer_move_rc(
                 doc_handle: Some(Rc::downgrade(doc_rc)),
             },
         );
-        driver.handle_ui_event(UiEvent::PointerMove(ptr_event));
+        driver.handle_ui_event(UiEvent::untimed(UiEventData::PointerMove(ptr_event)));
     }
 
     let doc = doc_rc.borrow();
@@ -974,7 +974,7 @@ pub fn dispatch_pointer_down(
 
     {
         let mut driver = EventDriver::new(doc, HostDioxusEventHandler { doc_handle: None });
-        driver.handle_ui_event(UiEvent::PointerDown(ptr_event));
+        driver.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(ptr_event)));
     }
 
     let resolved_nid = target_node_id
@@ -1020,7 +1020,7 @@ pub fn dispatch_pointer_down_rc(
                 doc_handle: Some(Rc::downgrade(doc_rc)),
             },
         );
-        driver.handle_ui_event(UiEvent::PointerDown(ptr_event));
+        driver.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(ptr_event)));
     }
 
     let doc = doc_rc.borrow();
@@ -1058,7 +1058,7 @@ pub fn dispatch_pointer_up(
 
     {
         let mut driver = EventDriver::new(doc, HostDioxusEventHandler { doc_handle: None });
-        driver.handle_ui_event(UiEvent::PointerUp(ptr_event));
+        driver.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(ptr_event)));
     }
 
     let resolved_nid = target_node_id
@@ -1104,7 +1104,7 @@ pub fn dispatch_pointer_up_rc(
                 doc_handle: Some(Rc::downgrade(doc_rc)),
             },
         );
-        driver.handle_ui_event(UiEvent::PointerUp(ptr_event));
+        driver.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(ptr_event)));
     }
 
     let doc = doc_rc.borrow();
@@ -1159,7 +1159,7 @@ pub fn dispatch_wheel(
         element: Default::default(),
     };
 
-    doc.handle_ui_event(UiEvent::Wheel(wheel_event.clone()));
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::Wheel(wheel_event.clone())));
 
     if let Some((dioxus_id, _target_actual_id)) = find_dioxus_target(doc, resolved_nid)
         && let Ok(runtime) = std::panic::catch_unwind(dioxus_vdom::Runtime::current)
@@ -1220,7 +1220,7 @@ pub fn dispatch_wheel_rc(
             element: Default::default(),
         };
 
-        doc.handle_ui_event(UiEvent::Wheel(wheel_event.clone()));
+        doc.handle_ui_event(UiEvent::untimed(UiEventData::Wheel(wheel_event.clone())));
 
         let wheel_dispatch = find_dioxus_target(&doc, resolved_nid).map(|(dioxus_id, _)| {
             let platform_wheel = Rc::new(PlatformEventData::new(Box::new(
@@ -1277,7 +1277,7 @@ mod tests {
             m.append_children(body, &[spacer, target]);
             target
         };
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert_eq!(doc.viewport_scroll().y, 0.0);
 
         assert!(dispatch_scroll_into_view(&mut doc, target));
@@ -1398,7 +1398,7 @@ mod tests {
         let mut dx_doc =
             dioxus_native::DioxusDocument::new(vdom, blitz_dom::DocumentConfig::default());
         dx_doc.initial_build();
-        dx_doc.inner_mut().resolve(0.0);
+        dx_doc.inner_mut().resolve_at_time_origin();
 
         let find_id = |doc: &dioxus_native::DioxusDocument, sel: &str| -> NodeId {
             doc.inner().query_selector(sel).unwrap().expect(sel)
@@ -1538,7 +1538,7 @@ mod tests {
             },
         );
         dx_doc.initial_build();
-        dx_doc.inner_mut().resolve(0.0);
+        dx_doc.inner_mut().resolve_at_time_origin();
 
         let handle = MOUNTED_SLIDER
             .with(|cell| cell.borrow().clone())
@@ -1607,7 +1607,7 @@ mod tests {
             },
         );
         dx_doc.initial_build();
-        dx_doc.inner_mut().resolve(0.0);
+        dx_doc.inner_mut().resolve_at_time_origin();
 
         let doc_rc = Rc::clone(&dx_doc.inner);
         let (btn_a, btn_b) = {
@@ -1676,7 +1676,7 @@ mod tests {
             },
         );
         dx_doc.initial_build();
-        dx_doc.inner_mut().resolve(0.0);
+        dx_doc.inner_mut().resolve_at_time_origin();
 
         let doc_rc = Rc::clone(&dx_doc.inner);
         let input_id = doc_rc.borrow().query_selector("#txt").unwrap().unwrap();

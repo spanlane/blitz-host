@@ -263,7 +263,7 @@ mod tests {
             m.append_children(body, &[spacer, target]);
             target
         };
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
 
         let bounds = doc.get_node(target).unwrap().absolute_position(0.0, 0.0);
         assert!(

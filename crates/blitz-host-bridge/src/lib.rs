@@ -330,7 +330,7 @@ mod tests {
             mutator.append_children(root_id, &[btn]);
             btn
         };
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
 
         // 1. Keyboard focus on <button>: focused = Some(true), focus_visible = Some(true)
         assert!(doc.set_focus_to_with_source(btn_id, FocusSource::Keyboard));
