@@ -94,8 +94,10 @@ impl BlitzEventHandler for HostDioxusEventHandler {
             )
                 as Rc<dyn Any>),
             DomEventData::Submit(data) => {
-                let values = data
-                    .entries
+                let entries = doc
+                    .inner()
+                    .construct_form_entry_list(event.target, data.submitter);
+                let values = entries
                     .iter()
                     .map(|blitz_traits::net::Entry { name, value }| {
                         let form_value = match value {
