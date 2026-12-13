@@ -6,9 +6,23 @@ use blitz_host_transport::DebugServer;
 
 fn build_blitz_host_cli() -> std::path::PathBuf {
     let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let workspace_manifest = manifest_dir.join("../../Cargo.toml");
+    let workspace_root = manifest_dir.join("../..");
+    let workspace_manifest = workspace_root.join("Cargo.toml");
+
+    // Resolve the active Cargo target/debug directory from the running test binary
+    // (`<target_dir>/debug/deps/<test_bin>`) so custom `CARGO_TARGET_DIR` / `.cargo/config.toml`
+    // `build.target-dir` overrides work identically to the default `target/debug` layout.
+    let debug_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| {
+            p.parent()
+                .and_then(|deps| deps.parent())
+                .map(std::path::Path::to_path_buf)
+        })
+        .unwrap_or_else(|| workspace_root.join("target/debug"));
 
     let status = Command::new("cargo")
+        .current_dir(&workspace_root)
         .args(["build", "-p", "blitz-host", "--manifest-path"])
         .arg(&workspace_manifest)
         .status()
@@ -17,13 +31,13 @@ fn build_blitz_host_cli() -> std::path::PathBuf {
 
     #[cfg(windows)]
     let cli_path = {
-        let mut path = manifest_dir.join("../../target/debug/blitz-host");
+        let mut path = debug_dir.join("blitz-host");
         path.set_extension("exe");
         path
     };
 
     #[cfg(not(windows))]
-    let cli_path = manifest_dir.join("../../target/debug/blitz-host");
+    let cli_path = debug_dir.join("blitz-host");
 
     assert!(
         cli_path.exists(),
