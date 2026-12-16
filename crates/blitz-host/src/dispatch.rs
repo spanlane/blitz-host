@@ -174,12 +174,51 @@ pub fn find_dioxus_target(
     None
 }
 
-/// Helper to compute absolute center coordinates of a node.
+/// Helper to compute viewport (client) center coordinates of a node.
 pub fn get_node_center_coords(doc: &BaseDocument, node_id: NodeId) -> Option<(f32, f32)> {
-    let node = doc.get_node(node_id)?;
-    let pos = node.absolute_position(0.0, 0.0);
-    let size = node.final_layout().size;
-    Some((pos.x + size.width / 2.0, pos.y + size.height / 2.0))
+    let rect = doc.bounding_client_rect(node_id)?;
+    Some((
+        (rect.x + rect.width / 2.0) as f32,
+        (rect.y + rect.height / 2.0) as f32,
+    ))
+}
+
+fn pointer_coords_from_client(
+    doc: &BaseDocument,
+    client_x: f32,
+    client_y: f32,
+) -> PointerCoords {
+    let scroll = doc.viewport_scroll();
+    let page_x = client_x + scroll.x as f32;
+    let page_y = client_y + scroll.y as f32;
+    PointerCoords {
+        page_x,
+        page_y,
+        screen_x: client_x,
+        screen_y: client_y,
+        client_x,
+        client_y,
+    }
+}
+
+fn resolve_pointer_coords(
+    doc: &BaseDocument,
+    target_node_id: Option<NodeId>,
+    coords: Option<(f32, f32)>,
+    fallback_to_hover: bool,
+    action: &str,
+) -> Result<PointerCoords, String> {
+    let (client_x, client_y) = if let Some(c) = coords {
+        c
+    } else if let Some(nid) = target_node_id {
+        get_node_center_coords(doc, nid)
+            .ok_or_else(|| format!("Target node #{:?} not found for {}", nid, action))?
+    } else if fallback_to_hover && let Some(nid) = doc.get_hover_node_id() {
+        get_node_center_coords(doc, nid).unwrap_or((0.0, 0.0))
+    } else {
+        (0.0, 0.0)
+    };
+    Ok(pointer_coords_from_client(doc, client_x, client_y))
 }
 
 /// Helper to map key string to (Key, Code, Modifiers).
@@ -394,32 +433,21 @@ pub fn dispatch_click_rc(
             None
         };
 
-        let click_dispatch = find_dioxus_target(&doc, node_id).and_then(|(dx_id, target_nid)| {
-            let (x, y) = get_node_center_coords(&doc, target_nid).unwrap_or((0.0, 0.0));
-            let ptr_event = BlitzPointerEvent {
-                id: BlitzPointerId::MOUSE,
-                is_primary: true,
-                coords: PointerCoords {
-                    page_x: x,
-                    page_y: y,
-                    screen_x: x,
-                    screen_y: y,
-                    client_x: x,
-                    client_y: y,
-                },
-                button: MouseEventButton::Main,
-                buttons: MouseEventButtons::None,
-                mods: modifiers,
-                details: Default::default(),
-                element: Default::default(),
-                active_pointers: Default::default(),
-            };
+        let click_dispatch = find_dioxus_target(&doc, node_id).map(|(dx_id, target_nid)| {
+            let (client_x, client_y) =
+                get_node_center_coords(&doc, target_nid).unwrap_or((0.0, 0.0));
+            let ptr_event = build_pointer_event(
+                pointer_coords_from_client(&doc, client_x, client_y),
+                MouseEventButton::Main,
+                MouseEventButtons::None,
+                modifiers,
+            );
             let ptr_data = dioxus_native::NativePointerData::with_target(
                 ptr_event,
                 Rc::downgrade(doc_rc),
                 target_nid,
             );
-            Some((dx_id, ptr_data))
+            (dx_id, ptr_data)
         });
 
         (old_dx, new_dx, click_dispatch)
@@ -850,8 +878,7 @@ pub fn dispatch_key_rc(
 }
 
 fn build_pointer_event(
-    x: f32,
-    y: f32,
+    coords: PointerCoords,
     button: MouseEventButton,
     buttons: MouseEventButtons,
     modifiers: Modifiers,
@@ -859,14 +886,7 @@ fn build_pointer_event(
     BlitzPointerEvent {
         id: BlitzPointerId::MOUSE,
         is_primary: true,
-        coords: PointerCoords {
-            page_x: x,
-            page_y: y,
-            screen_x: x,
-            screen_y: y,
-            client_x: x,
-            client_y: y,
-        },
+        coords,
         button,
         buttons,
         mods: modifiers,
@@ -883,17 +903,10 @@ pub fn dispatch_pointer_move(
     coords: Option<(f32, f32)>,
     modifiers: Modifiers,
 ) -> Result<NodeId, String> {
-    let (x, y) = if let Some(c) = coords {
-        c
-    } else if let Some(nid) = target_node_id {
-        get_node_center_coords(doc, nid)
-            .ok_or_else(|| format!("Target node #{:?} not found for pointer move", nid))?
-    } else {
-        (0.0, 0.0)
-    };
+    let ptr_coords = resolve_pointer_coords(doc, target_node_id, coords, false, "pointer move")?;
 
     let buttons = HELD_MOUSE_BUTTONS.with(|c| c.get());
-    let ptr_event = build_pointer_event(x, y, MouseEventButton::Main, buttons, modifiers);
+    let ptr_event = build_pointer_event(ptr_coords, MouseEventButton::Main, buttons, modifiers);
 
     {
         let mut driver = EventDriver::new(doc, HostDioxusEventHandler { doc_handle: None });
@@ -914,20 +927,13 @@ pub fn dispatch_pointer_move_rc(
     coords: Option<(f32, f32)>,
     modifiers: Modifiers,
 ) -> Result<NodeId, String> {
-    let (x, y) = {
+    let ptr_coords = {
         let doc = doc_rc.borrow();
-        if let Some(c) = coords {
-            c
-        } else if let Some(nid) = target_node_id {
-            get_node_center_coords(&doc, nid)
-                .ok_or_else(|| format!("Target node #{:?} not found for pointer move", nid))?
-        } else {
-            (0.0, 0.0)
-        }
+        resolve_pointer_coords(&doc, target_node_id, coords, false, "pointer move")?
     };
 
     let buttons = HELD_MOUSE_BUTTONS.with(|c| c.get());
-    let ptr_event = build_pointer_event(x, y, MouseEventButton::Main, buttons, modifiers);
+    let ptr_event = build_pointer_event(ptr_coords, MouseEventButton::Main, buttons, modifiers);
 
     {
         let mut doc_handle = Rc::clone(doc_rc);
@@ -956,23 +962,14 @@ pub fn dispatch_pointer_down(
     button: MouseEventButton,
     modifiers: Modifiers,
 ) -> Result<NodeId, String> {
-    let (x, y) = if let Some(c) = coords {
-        c
-    } else if let Some(nid) = target_node_id {
-        get_node_center_coords(doc, nid)
-            .ok_or_else(|| format!("Target node #{:?} not found for pointer down", nid))?
-    } else if let Some(nid) = doc.get_hover_node_id() {
-        get_node_center_coords(doc, nid).unwrap_or((0.0, 0.0))
-    } else {
-        (0.0, 0.0)
-    };
+    let ptr_coords = resolve_pointer_coords(doc, target_node_id, coords, true, "pointer down")?;
 
     let buttons = HELD_MOUSE_BUTTONS.with(|c| {
         let next = c.get() | MouseEventButtons::from(button);
         c.set(next);
         next
     });
-    let ptr_event = build_pointer_event(x, y, button, buttons, modifiers);
+    let ptr_event = build_pointer_event(ptr_coords, button, buttons, modifiers);
 
     {
         let mut driver = EventDriver::new(doc, HostDioxusEventHandler { doc_handle: None });
@@ -993,18 +990,9 @@ pub fn dispatch_pointer_down_rc(
     button: MouseEventButton,
     modifiers: Modifiers,
 ) -> Result<NodeId, String> {
-    let (x, y) = {
+    let ptr_coords = {
         let doc = doc_rc.borrow();
-        if let Some(c) = coords {
-            c
-        } else if let Some(nid) = target_node_id {
-            get_node_center_coords(&doc, nid)
-                .ok_or_else(|| format!("Target node #{:?} not found for pointer down", nid))?
-        } else if let Some(nid) = doc.get_hover_node_id() {
-            get_node_center_coords(&doc, nid).unwrap_or((0.0, 0.0))
-        } else {
-            (0.0, 0.0)
-        }
+        resolve_pointer_coords(&doc, target_node_id, coords, true, "pointer down")?
     };
 
     let buttons = HELD_MOUSE_BUTTONS.with(|c| {
@@ -1012,7 +1000,7 @@ pub fn dispatch_pointer_down_rc(
         c.set(next);
         next
     });
-    let ptr_event = build_pointer_event(x, y, button, buttons, modifiers);
+    let ptr_event = build_pointer_event(ptr_coords, button, buttons, modifiers);
 
     {
         let mut doc_handle = Rc::clone(doc_rc);
@@ -1040,23 +1028,14 @@ pub fn dispatch_pointer_up(
     button: MouseEventButton,
     modifiers: Modifiers,
 ) -> Result<NodeId, String> {
-    let (x, y) = if let Some(c) = coords {
-        c
-    } else if let Some(nid) = target_node_id {
-        get_node_center_coords(doc, nid)
-            .ok_or_else(|| format!("Target node #{:?} not found for pointer up", nid))?
-    } else if let Some(nid) = doc.get_hover_node_id() {
-        get_node_center_coords(doc, nid).unwrap_or((0.0, 0.0))
-    } else {
-        (0.0, 0.0)
-    };
+    let ptr_coords = resolve_pointer_coords(doc, target_node_id, coords, true, "pointer up")?;
 
     let buttons = HELD_MOUSE_BUTTONS.with(|c| {
         let next = c.get() & !MouseEventButtons::from(button);
         c.set(next);
         next
     });
-    let ptr_event = build_pointer_event(x, y, button, buttons, modifiers);
+    let ptr_event = build_pointer_event(ptr_coords, button, buttons, modifiers);
 
     {
         let mut driver = EventDriver::new(doc, HostDioxusEventHandler { doc_handle: None });
@@ -1077,18 +1056,9 @@ pub fn dispatch_pointer_up_rc(
     button: MouseEventButton,
     modifiers: Modifiers,
 ) -> Result<NodeId, String> {
-    let (x, y) = {
+    let ptr_coords = {
         let doc = doc_rc.borrow();
-        if let Some(c) = coords {
-            c
-        } else if let Some(nid) = target_node_id {
-            get_node_center_coords(&doc, nid)
-                .ok_or_else(|| format!("Target node #{:?} not found for pointer up", nid))?
-        } else if let Some(nid) = doc.get_hover_node_id() {
-            get_node_center_coords(&doc, nid).unwrap_or((0.0, 0.0))
-        } else {
-            (0.0, 0.0)
-        }
+        resolve_pointer_coords(&doc, target_node_id, coords, true, "pointer up")?
     };
 
     let buttons = HELD_MOUSE_BUTTONS.with(|c| {
@@ -1096,7 +1066,7 @@ pub fn dispatch_pointer_up_rc(
         c.set(next);
         next
     });
-    let ptr_event = build_pointer_event(x, y, button, buttons, modifiers);
+    let ptr_event = build_pointer_event(ptr_coords, button, buttons, modifiers);
 
     {
         let mut doc_handle = Rc::clone(doc_rc);
@@ -1126,18 +1096,9 @@ pub fn dispatch_wheel(
     delta_y: f64,
     modifiers: Modifiers,
 ) -> Result<NodeId, String> {
-    let (x, y) = if let Some(c) = coords {
-        c
-    } else if let Some(nid) = target_node_id {
-        get_node_center_coords(doc, nid)
-            .ok_or_else(|| format!("Target node #{:?} not found for wheel", nid))?
-    } else if let Some(nid) = doc.get_hover_node_id() {
-        get_node_center_coords(doc, nid).unwrap_or((0.0, 0.0))
-    } else {
-        (0.0, 0.0)
-    };
+    let ptr_coords = resolve_pointer_coords(doc, target_node_id, coords, true, "wheel")?;
 
-    let _ = doc.set_hover_to(x, y);
+    let _ = doc.set_hover_to(ptr_coords.page_x, ptr_coords.page_y);
 
     let resolved_nid = doc
         .get_hover_node_id()
@@ -1148,14 +1109,7 @@ pub fn dispatch_wheel(
         delta: BlitzWheelDelta::Pixels(delta_x, delta_y),
         phase: BlitzWheelPhase::Moved,
         source: BlitzWheelSource::Wheel,
-        coords: PointerCoords {
-            page_x: x,
-            page_y: y,
-            screen_x: x,
-            screen_y: y,
-            client_x: x,
-            client_y: y,
-        },
+        coords: ptr_coords,
         buttons: HELD_MOUSE_BUTTONS.with(|c| c.get()),
         mods: modifiers,
         element: Default::default(),
@@ -1187,18 +1141,9 @@ pub fn dispatch_wheel_rc(
 ) -> Result<NodeId, String> {
     let (resolved_nid, wheel_dispatch) = {
         let mut doc = doc_rc.borrow_mut();
-        let (x, y) = if let Some(c) = coords {
-            c
-        } else if let Some(nid) = target_node_id {
-            get_node_center_coords(&doc, nid)
-                .ok_or_else(|| format!("Target node #{:?} not found for wheel", nid))?
-        } else if let Some(nid) = doc.get_hover_node_id() {
-            get_node_center_coords(&doc, nid).unwrap_or((0.0, 0.0))
-        } else {
-            (0.0, 0.0)
-        };
+        let ptr_coords = resolve_pointer_coords(&doc, target_node_id, coords, true, "wheel")?;
 
-        let _ = doc.set_hover_to(x, y);
+        let _ = doc.set_hover_to(ptr_coords.page_x, ptr_coords.page_y);
 
         let resolved_nid = doc
             .get_hover_node_id()
@@ -1209,14 +1154,7 @@ pub fn dispatch_wheel_rc(
             delta: BlitzWheelDelta::Pixels(delta_x, delta_y),
             phase: BlitzWheelPhase::Moved,
             source: BlitzWheelSource::Wheel,
-            coords: PointerCoords {
-                page_x: x,
-                page_y: y,
-                screen_x: x,
-                screen_y: y,
-                client_x: x,
-                client_y: y,
-            },
+            coords: ptr_coords,
             buttons: HELD_MOUSE_BUTTONS.with(|c| c.get()),
             mods: modifiers,
             element: Default::default(),
@@ -1724,5 +1662,168 @@ mod tests {
         // Delete removes 'c' -> "abX"
         dispatch_key_rc(&doc_rc, None, "Delete", Modifiers::empty()).unwrap();
         assert_eq!(read_editor_text(&doc_rc), "abX");
+    }
+
+    #[test]
+    fn dispatch_pointer_coords_distinguish_client_and_page_under_viewport_scroll() {
+        std::thread_local! {
+            static FIXED_MOVE_COORDS: RefCell<Option<(f64, f64, f64, f64)>> = const { RefCell::new(None) };
+            static FIXED_DOWN_COORDS: RefCell<Option<(f64, f64, f64, f64)>> = const { RefCell::new(None) };
+            static FLOW_DOWN_COORDS: RefCell<Option<(f64, f64, f64, f64)>> = const { RefCell::new(None) };
+        }
+        FIXED_MOVE_COORDS.with(|c| *c.borrow_mut() = None);
+        FIXED_DOWN_COORDS.with(|c| *c.borrow_mut() = None);
+        FLOW_DOWN_COORDS.with(|c| *c.borrow_mut() = None);
+
+        #[component]
+        fn ScrolledPointerApp() -> Element {
+            rsx! {
+                div {
+                    style: "width: 800px;",
+                    div {
+                        style: "height: 1000px;",
+                    }
+                    div {
+                        id: "scrolled-target",
+                        style: "width: 200px; height: 80px;",
+                        onpointerdown: move |evt: Event<PointerData>| {
+                            let client = evt.data().client_coordinates();
+                            let page = evt.data().page_coordinates();
+                            FLOW_DOWN_COORDS.with(|c| {
+                                *c.borrow_mut() = Some((client.x, client.y, page.x, page.y));
+                            });
+                        },
+                        "Scrolled Target"
+                    }
+                    div {
+                        style: "height: 600px;",
+                    }
+                    div {
+                        id: "fixed-shield",
+                        style: "position: fixed; left: 40px; top: 60px; width: 200px; height: 100px; z-index: 100;",
+                        onpointermove: move |evt: Event<PointerData>| {
+                            let client = evt.data().client_coordinates();
+                            let page = evt.data().page_coordinates();
+                            FIXED_MOVE_COORDS.with(|c| {
+                                *c.borrow_mut() = Some((client.x, client.y, page.x, page.y));
+                            });
+                        },
+                        onpointerdown: move |evt: Event<PointerData>| {
+                            let client = evt.data().client_coordinates();
+                            let page = evt.data().page_coordinates();
+                            FIXED_DOWN_COORDS.with(|c| {
+                                *c.borrow_mut() = Some((client.x, client.y, page.x, page.y));
+                            });
+                        },
+                        "Fixed Shield"
+                    }
+                }
+            }
+        }
+
+        let vdom = dioxus_vdom::VirtualDom::new(ScrolledPointerApp);
+        let mut dx_doc = dioxus_native::DioxusDocument::new(
+            vdom,
+            blitz_dom::DocumentConfig {
+                viewport: Some(blitz_traits::shell::Viewport::new(
+                    800,
+                    600,
+                    1.0,
+                    Default::default(),
+                )),
+                ..Default::default()
+            },
+        );
+        dx_doc.initial_build();
+        dx_doc.inner_mut().resolve_at_time_origin();
+
+        let doc_rc = Rc::clone(&dx_doc.inner);
+        let scroll_y = 700.0_f64;
+        doc_rc
+            .borrow_mut()
+            .set_viewport_scroll(blitz_dom::Point { x: 0.0, y: scroll_y });
+
+        let (fixed_shield, scrolled_target) = {
+            let doc = doc_rc.borrow();
+            (
+                doc.query_selector("#fixed-shield").unwrap().unwrap(),
+                doc.query_selector("#scrolled-target").unwrap().unwrap(),
+            )
+        };
+
+        let runtime = dx_doc.vdom.runtime();
+        let _guard = dioxus_vdom::RuntimeGuard::new(Rc::clone(&runtime));
+
+        // 1. Explicit viewport coords hit position: fixed shield and carry distinct client vs page coords
+        let move_hit =
+            dispatch_pointer_move_rc(&doc_rc, None, Some((100.0, 100.0)), Modifiers::empty())
+                .unwrap();
+        assert_eq!(move_hit, fixed_shield);
+        let (mcx, mcy, mpx, mpy) = FIXED_MOVE_COORDS
+            .with(|c| *c.borrow())
+            .expect("fixed-shield onpointermove must fire");
+        assert_eq!((mcx, mcy), (100.0, 100.0));
+        assert_eq!((mpx, mpy), (100.0, 100.0 + scroll_y));
+
+        let down_hit = dispatch_pointer_down_rc(
+            &doc_rc,
+            None,
+            Some((100.0, 100.0)),
+            MouseEventButton::Main,
+            Modifiers::empty(),
+        )
+        .unwrap();
+        assert_eq!(down_hit, fixed_shield);
+        let (dcx, dcy, dpx, dpy) = FIXED_DOWN_COORDS
+            .with(|c| *c.borrow())
+            .expect("fixed-shield onpointerdown must fire");
+        assert_eq!((dcx, dcy), (100.0, 100.0));
+        assert_eq!((dpx, dpy), (100.0, 100.0 + scroll_y));
+
+        dispatch_pointer_up_rc(
+            &doc_rc,
+            None,
+            Some((100.0, 100.0)),
+            MouseEventButton::Main,
+            Modifiers::empty(),
+        )
+        .unwrap();
+
+        // 2. Target-node dispatch on a scrolled normal-flow node resolves to its viewport center
+        let expected_rect = doc_rc
+            .borrow()
+            .bounding_client_rect(scrolled_target)
+            .expect("scrolled-target must have bounding_client_rect");
+        let expected_cx = (expected_rect.x + expected_rect.width / 2.0) as f32;
+        let expected_cy = (expected_rect.y + expected_rect.height / 2.0) as f32;
+        assert_eq!(
+            get_node_center_coords(&doc_rc.borrow(), scrolled_target),
+            Some((expected_cx, expected_cy))
+        );
+
+        dispatch_pointer_down_rc(
+            &doc_rc,
+            Some(scrolled_target),
+            None,
+            MouseEventButton::Main,
+            Modifiers::empty(),
+        )
+        .unwrap();
+        let (fcx, fcy, fpx, fpy) = FLOW_DOWN_COORDS
+            .with(|c| *c.borrow())
+            .expect("scrolled-target onpointerdown must fire");
+        assert!((fcx - expected_cx as f64).abs() < 1e-3);
+        assert!((fcy - expected_cy as f64).abs() < 1e-3);
+        assert!((fpx - expected_cx as f64).abs() < 1e-3);
+        assert!((fpy - (expected_cy as f64 + scroll_y)).abs() < 1e-3);
+
+        dispatch_pointer_up_rc(
+            &doc_rc,
+            Some(scrolled_target),
+            None,
+            MouseEventButton::Main,
+            Modifiers::empty(),
+        )
+        .unwrap();
     }
 }
