@@ -65,6 +65,7 @@ mod tests {
                             active: None,
                             scroll_offset: None,
                             children: vec![],
+                            attributes: std::collections::BTreeMap::new(),
                         }],
                         message: None,
                     }));
@@ -81,6 +82,7 @@ mod tests {
                 selector: None,
                 target: None,
                 max_depth: None,
+                include_attributes: false,
             })
             .expect("inspect must succeed");
 

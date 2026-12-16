@@ -86,6 +86,7 @@ fn test_live_cli_attach_and_inspect_named_pipe() {
                                 active: None,
                                 scroll_offset: None,
                                 children: vec![101],
+                                attributes: std::collections::BTreeMap::new(),
                             },
                             SemanticNode {
                                 id: 101,
@@ -101,6 +102,7 @@ fn test_live_cli_attach_and_inspect_named_pipe() {
                                 active: None,
                                 scroll_offset: None,
                                 children: vec![],
+                                attributes: std::collections::BTreeMap::new(),
                             },
                         ],
                         message: None,

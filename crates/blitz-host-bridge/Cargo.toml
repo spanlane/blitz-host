@@ -12,8 +12,8 @@ exclude = [".github/**", "release-plz.toml"]
 description = "Runtime host bridge connecting live Blitz DOM and Winit to blitz-host"
 
 [dependencies]
-blitz-host-protocol = { version = "0.3.17", path = "../blitz-host-protocol" }
-blitz-host-transport = { version = "0.3.17", path = "../blitz-host-transport" }
+blitz-host-protocol = { version = "0.3.18", path = "../blitz-host-protocol" }
+blitz-host-transport = { version = "0.3.18", path = "../blitz-host-transport" }
 blitz-dom = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.17", default-features = false }
 blitz-paint = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.17", default-features = false, features = ["svg"] }
 anyrender = "0.16.0"

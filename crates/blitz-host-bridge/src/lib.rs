@@ -11,7 +11,7 @@ pub mod target;
 pub use bridge::{HostBridge, ServiceResult};
 pub use capture::{capture_document, capture_document_node_png, capture_document_png};
 pub use inspect::inspect_document;
-pub use target::resolve_target_in_doc;
+pub use target::{query_nodes_in_doc, resolve_target_in_doc};
 
 #[cfg(test)]
 mod tests {
@@ -379,5 +379,75 @@ mod tests {
             .find(|n| n.id == btn_id.as_u64())
             .expect("trigger-btn must exist");
         assert_eq!(btn_suppressed.focus_visible, Some(false));
+    }
+
+    #[test]
+    fn test_inspect_transformed_bounds_and_include_attributes() {
+        use blitz_dom::{Attribute, QualName, local_name, ns};
+        use blitz_traits::shell::{ColorScheme, Viewport};
+
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let root_id = doc.root_node().id;
+        let floating = {
+            let mut m = doc.mutate();
+            let html =
+                m.create_element(QualName::new(None, ns!(html), local_name!("html")), vec![]);
+            let body = m.create_element(
+                QualName::new(None, ns!(html), local_name!("body")),
+                vec![Attribute {
+                    name: QualName::new(None, ns!(), local_name!("style")),
+                    value: "margin:0;padding:0;".to_string(),
+                }],
+            );
+            let floating = m.create_element(
+                QualName::new(None, ns!(html), local_name!("div")),
+                vec![
+                    Attribute {
+                        name: QualName::new(None, ns!(), blitz_dom::LocalName::from("data-slot")),
+                        value: "popover-content".to_string(),
+                    },
+                    Attribute {
+                        name: QualName::new(None, ns!(), local_name!("style")),
+                        value: "position:absolute;left:0;top:0;width:80px;height:40px;transform:translate3d(200px, 150px, 0);".to_string(),
+                    },
+                ],
+            );
+            m.append_children(root_id, &[html]);
+            m.append_children(html, &[body]);
+            m.append_children(body, &[floating]);
+            floating
+        };
+        doc.resolve_at_time_origin();
+
+        let snap_default = inspect_document(&doc, InspectRequest::default());
+        let node_default = snap_default
+            .nodes
+            .iter()
+            .find(|n| n.id == floating.as_u64())
+            .expect("floating node must exist");
+        let b = node_default.bounds.expect("bounds must be present");
+        assert!((b[0] - 200.0).abs() < 1.0, "expected transformed x=200, got {}", b[0]);
+        assert!((b[1] - 150.0).abs() < 1.0, "expected transformed y=150, got {}", b[1]);
+        assert!(node_default.attributes.is_empty());
+
+        let snap_attrs = inspect_document(
+            &doc,
+            InspectRequest {
+                include_attributes: true,
+                ..Default::default()
+            },
+        );
+        let node_attrs = snap_attrs
+            .nodes
+            .iter()
+            .find(|n| n.id == floating.as_u64())
+            .expect("floating node must exist");
+        assert_eq!(
+            node_attrs.attributes.get("data-slot").map(String::as_str),
+            Some("popover-content")
+        );
     }
 }

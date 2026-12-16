@@ -451,7 +451,7 @@ dependencies = [
 
 [[package]]
 name = "blitz-host"
-version = "0.3.17"
+version = "0.3.18"
 dependencies = [
  "blitz-dom",
  "blitz-host-bridge",
@@ -467,7 +467,7 @@ dependencies = [
 
 [[package]]
 name = "blitz-host-bridge"
-version = "0.3.17"
+version = "0.3.18"
 dependencies = [
  "anyrender",
  "anyrender_vello_cpu",
@@ -482,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "blitz-host-protocol"
-version = "0.3.17"
+version = "0.3.18"
 dependencies = [
  "serde",
  "serde_json",
@@ -490,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "blitz-host-transport"
-version = "0.3.17"
+version = "0.3.18"
 dependencies = [
  "blitz-host-protocol",
  "interprocess",

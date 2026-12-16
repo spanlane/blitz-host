@@ -5,6 +5,8 @@
 //! Designed as an inert, lightweight data crate with zero heavy dependencies (no Blitz, no Winit, no Tokio).
 //! Both the host server and external agents/test harnesses share this vocabulary.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// Current protocol wire version.
@@ -100,6 +102,9 @@ pub struct InspectRequest {
     /// Optional maximum traversal depth.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_depth: Option<u32>,
+    /// Whether to include all HTML element attributes on each returned `SemanticNode`.
+    #[serde(default)]
+    pub include_attributes: bool,
 }
 
 impl InspectRequest {
@@ -156,6 +161,9 @@ pub struct SemanticNode {
     /// Ordered list of child node IDs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<u64>,
+    /// HTML element attributes (populated when `InspectRequest.include_attributes` is true).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub attributes: BTreeMap<String, String>,
 }
 
 /// Response returned from an inspect query.
@@ -190,11 +198,77 @@ pub struct InspectResponse {
     pub message: Option<String>,
 }
 
+/// Request to query all matching nodes in the running host's live DOM.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryRequest {
+    /// Optional target window handle (falls back to primary window if None).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_id: Option<u64>,
+    /// CSS selector string to evaluate with `query_selector_all`.
+    pub selector: String,
+    /// Optional container scope (node ID or CSS selector) restricting the query to descendants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ElementTarget>,
+    /// Optional attribute names to include (empty = include all attributes on each matched element).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attributes: Vec<String>,
+    /// Optional CSS selector identifying containers whose strict descendants are excluded from results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_within: Option<String>,
+}
+
+/// A single matched element returned from a `QueryRequest`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryMatch {
+    /// Ephemeral Blitz node handle.
+    pub node_id: u64,
+    /// HTML tag name (e.g. "h2", "div", "button").
+    pub tag: String,
+    /// Whitespace-normalized recursive descendant text (or input value fallback).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Transformed border box [x, y, width, height] in page CSS pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<[f32; 4]>,
+    /// Transformed border box [x, y, width, height] in viewport CSS pixels (`bounding_client_rect`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport_bounds: Option<[f32; 4]>,
+    /// Matched element HTML attributes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub attributes: BTreeMap<String, String>,
+    /// Whether the element has non-zero bounds and is not hidden via `hidden` attr or CSS.
+    pub visible: bool,
+}
+
+/// Response returned from a `QueryRequest`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryResponse {
+    /// Matched elements in document order.
+    pub matches: Vec<QueryMatch>,
+    /// Optional status or failure message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// Block-axis alignment for [`ActionRequest::ScrollIntoView`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScrollBlock {
+    #[default]
+    Nearest,
+    Start,
+    Center,
+    End,
+}
+
 /// Request to perform an action on a target node in the host.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 pub enum ActionRequest {
-    /// Scroll a target node into the viewport (nearest alignment, instant).
+    /// Scroll a target node into the viewport (instant, configurable block alignment).
     ScrollIntoView {
         /// Optional target window handle (falls back to primary window if None).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -205,6 +279,9 @@ pub enum ActionRequest {
         selector: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<ElementTarget>,
+        /// Block-axis alignment (`nearest` default, `start`, `center`, `end`).
+        #[serde(default)]
+        block: ScrollBlock,
     },
     /// Synthetic click on a node or selector.
     Click {
@@ -645,6 +722,8 @@ pub enum ControlRequest {
     Settle(SettleRequest),
     /// Capture a visual screenshot of the document/window.
     Capture(CaptureRequest),
+    /// Query all matching elements in the DOM.
+    Query(QueryRequest),
 }
 
 impl ControlRequest {
@@ -654,6 +733,7 @@ impl ControlRequest {
             Self::Inspect(req) => req.target(),
             Self::Act(req) => req.target(),
             Self::Capture(req) => req.target(),
+            Self::Query(req) => req.scope.clone(),
             Self::Settle(_) => None,
         }
     }
@@ -672,6 +752,8 @@ pub enum ControlResponse {
     SettleSuccess(SettleResponse),
     /// Successful visual capture.
     CaptureSuccess(CaptureResponse),
+    /// Successful multi-match DOM query.
+    Query(QueryResponse),
     /// Error encountered during request processing.
     Error(String),
 }
@@ -706,6 +788,7 @@ mod tests {
             selector: None,
             target: None,
             max_depth: Some(5),
+            include_attributes: true,
         });
 
         let json = serde_json::to_string(&req).unwrap();
@@ -726,6 +809,7 @@ mod tests {
             active: Some(false),
             scroll_offset: Some([0.0, 150.0]),
             children: vec![2, 3],
+            attributes: BTreeMap::new(),
         };
 
         let resp = ControlResponse::InspectSuccess(InspectResponse {
@@ -809,6 +893,7 @@ mod tests {
             selector: Some("#test-input".into()),
             target: None,
             max_depth: Some(3),
+            include_attributes: false,
         });
         let sel_inspect_json = serde_json::to_string(&sel_inspect_req).unwrap();
         assert!(sel_inspect_json.contains("\"selector\":\"#test-input\""));
@@ -1017,9 +1102,11 @@ mod tests {
             node_id: None,
             selector: Some("#below".into()),
             target: None,
+            block: ScrollBlock::Center,
         });
         let json = serde_json::to_string(&req).unwrap();
         assert!(json.contains("\"action\":\"scrollIntoView\""));
+        assert!(json.contains("\"block\":\"center\""));
         let parsed: ControlRequest = serde_json::from_str(&json).unwrap();
         assert_eq!(req, parsed);
         let ControlRequest::Act(act) = parsed else {
@@ -1027,5 +1114,55 @@ mod tests {
         };
         assert_eq!(act.raw_selector(), Some("#below"));
         assert_eq!(act.target(), Some(ElementTarget::from("#below")));
+
+        // Legacy payload without `block` defaults to ScrollBlock::Nearest
+        let legacy = r##"{"type":"act","payload":{"action":"scrollIntoView","selector":"#below"}}"##;
+        let legacy_parsed: ControlRequest = serde_json::from_str(legacy).unwrap();
+        assert_eq!(
+            legacy_parsed,
+            ControlRequest::Act(ActionRequest::ScrollIntoView {
+                window_id: None,
+                node_id: None,
+                selector: Some("#below".into()),
+                target: None,
+                block: ScrollBlock::Nearest,
+            })
+        );
+    }
+
+    #[test]
+    fn query_control_envelope_roundtrip() {
+        let req = ControlRequest::Query(QueryRequest {
+            window_id: Some(2),
+            selector: "h2, [data-slot='preview']".into(),
+            scope: Some(ElementTarget::Selector("#main".into())),
+            attributes: vec!["data-slot".into()],
+            exclude_within: Some("[data-slot='preview']".into()),
+        });
+        assert_eq!(req.target(), Some(ElementTarget::Selector("#main".into())));
+        let json = serde_json::to_string(&req).unwrap();
+        assert!(json.contains("\"type\":\"query\""));
+        assert!(json.contains("\"excludeWithin\":\"[data-slot='preview']\""));
+        let parsed: ControlRequest = serde_json::from_str(&json).unwrap();
+        assert_eq!(req, parsed);
+
+        let mut attrs = BTreeMap::new();
+        attrs.insert("data-slot".into(), "preview".into());
+        let resp = ControlResponse::Query(QueryResponse {
+            matches: vec![QueryMatch {
+                node_id: 42,
+                tag: "div".into(),
+                text: Some("Preview".into()),
+                bounds: Some([10.0, 20.0, 300.0, 120.0]),
+                viewport_bounds: Some([10.0, 0.0, 300.0, 120.0]),
+                attributes: attrs,
+                visible: true,
+            }],
+            message: None,
+        });
+        let resp_json = serde_json::to_string(&resp).unwrap();
+        assert!(resp_json.contains("\"status\":\"query\""));
+        let resp_parsed: ControlResponse = serde_json::from_str(&resp_json).unwrap();
+        assert_eq!(resp, resp_parsed);
     }
 }

@@ -175,11 +175,22 @@ pub fn find_dioxus_target(
 }
 
 /// Helper to compute viewport (client) center coordinates of a node.
+/// Uses `doc.bounding_client_rect(node_id)` (transform-, scroll-, and fixed-aware),
+/// falling back to `absolute_position` + `final_layout().size` only when `None`.
 pub fn get_node_center_coords(doc: &BaseDocument, node_id: NodeId) -> Option<(f32, f32)> {
-    let rect = doc.bounding_client_rect(node_id)?;
+    if let Some(rect) = doc.bounding_client_rect(node_id) {
+        return Some((
+            (rect.x + rect.width / 2.0) as f32,
+            (rect.y + rect.height / 2.0) as f32,
+        ));
+    }
+    let node = doc.get_node(node_id)?;
+    let pos = node.absolute_position(0.0, 0.0);
+    let size = node.final_layout().size;
+    let scroll = doc.viewport_scroll();
     Some((
-        (rect.x + rect.width / 2.0) as f32,
-        (rect.y + rect.height / 2.0) as f32,
+        pos.x - scroll.x as f32 + size.width / 2.0,
+        pos.y - scroll.y as f32 + size.height / 2.0,
     ))
 }
 
@@ -573,15 +584,35 @@ pub fn dispatch_focus_rc(
     true
 }
 
+fn scroll_block_to_logical_position(
+    block: blitz_host_protocol::ScrollBlock,
+) -> ScrollLogicalPosition {
+    match block {
+        blitz_host_protocol::ScrollBlock::Nearest => ScrollLogicalPosition::Nearest,
+        blitz_host_protocol::ScrollBlock::Start => ScrollLogicalPosition::Start,
+        blitz_host_protocol::ScrollBlock::Center => ScrollLogicalPosition::Center,
+        blitz_host_protocol::ScrollBlock::End => ScrollLogicalPosition::End,
+    }
+}
+
 /// Scroll `node_id` into the viewport (nearest alignment, instant) and request a redraw.
 pub fn dispatch_scroll_into_view(doc: &mut BaseDocument, node_id: NodeId) -> bool {
+    dispatch_scroll_into_view_with_block(doc, node_id, blitz_host_protocol::ScrollBlock::Nearest)
+}
+
+/// Scroll `node_id` into the viewport with explicit block-axis alignment (instant) and request a redraw.
+pub fn dispatch_scroll_into_view_with_block(
+    doc: &mut BaseDocument,
+    node_id: NodeId,
+    block: blitz_host_protocol::ScrollBlock,
+) -> bool {
     if doc.get_node(node_id).is_none() {
         return false;
     }
     doc.scroll_into_view(
         node_id,
         ScrollBehavior::Instant,
-        ScrollLogicalPosition::Nearest,
+        scroll_block_to_logical_position(block),
         ScrollLogicalPosition::Nearest,
     );
     doc.shell_provider.request_redraw();
@@ -590,8 +621,21 @@ pub fn dispatch_scroll_into_view(doc: &mut BaseDocument, node_id: NodeId) -> boo
 
 /// Borrow-safe `Rc<RefCell<BaseDocument>>` variant of [`dispatch_scroll_into_view`].
 pub fn dispatch_scroll_into_view_rc(doc_rc: &Rc<RefCell<BaseDocument>>, node_id: NodeId) -> bool {
+    dispatch_scroll_into_view_with_block_rc(
+        doc_rc,
+        node_id,
+        blitz_host_protocol::ScrollBlock::Nearest,
+    )
+}
+
+/// Borrow-safe `Rc<RefCell<BaseDocument>>` variant of [`dispatch_scroll_into_view_with_block`].
+pub fn dispatch_scroll_into_view_with_block_rc(
+    doc_rc: &Rc<RefCell<BaseDocument>>,
+    node_id: NodeId,
+    block: blitz_host_protocol::ScrollBlock,
+) -> bool {
     let mut doc = doc_rc.borrow_mut();
-    dispatch_scroll_into_view(&mut doc, node_id)
+    dispatch_scroll_into_view_with_block(&mut doc, node_id, block)
 }
 
 /// Dispatch an input/value change on a target node in `doc`.
@@ -1227,6 +1271,130 @@ mod tests {
             &mut doc,
             NodeId::from_u64(u32::MAX as u64 - 1)
         ));
+    }
+
+    #[test]
+    fn dispatch_scroll_into_view_block_center_centers_target_in_viewport() {
+        use blitz_dom::{Attribute, DocumentConfig, QualName, local_name, ns};
+        use blitz_traits::shell::{ColorScheme, Viewport};
+
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let root_id = doc.root_node().id;
+        let target = {
+            let mut m = doc.mutate();
+            let mk = |m: &mut blitz_dom::DocumentMutator<'_>, style: &str| {
+                m.create_element(
+                    QualName::new(None, ns!(html), local_name!("div")),
+                    vec![Attribute {
+                        name: QualName::new(None, ns!(), local_name!("style")),
+                        value: style.to_string(),
+                    }],
+                )
+            };
+            let top_spacer = mk(&mut m, "display:block;height:1000px;");
+            let target = mk(&mut m, "display:block;height:80px;");
+            let bottom_spacer = mk(&mut m, "display:block;height:1000px;");
+            let html =
+                m.create_element(QualName::new(None, ns!(html), local_name!("html")), vec![]);
+            let body = m.create_element(
+                QualName::new(None, ns!(html), local_name!("body")),
+                vec![Attribute {
+                    name: QualName::new(None, ns!(), local_name!("style")),
+                    value: "margin:0;padding:0;".to_string(),
+                }],
+            );
+            m.append_children(root_id, &[html]);
+            m.append_children(html, &[body]);
+            m.append_children(body, &[top_spacer, target, bottom_spacer]);
+            target
+        };
+        doc.resolve_at_time_origin();
+
+        assert!(dispatch_scroll_into_view_with_block(
+            &mut doc,
+            target,
+            blitz_host_protocol::ScrollBlock::Center
+        ));
+        let rect = doc
+            .bounding_client_rect(target)
+            .expect("target bounding_client_rect");
+        // 600px viewport, 80px target => centered top edge is 260px
+        assert!(
+            (rect.y - 260.0).abs() <= 2.0,
+            "expected centered target y ~ 260, got {} (scroll_y={})",
+            rect.y,
+            doc.viewport_scroll().y
+        );
+    }
+
+    #[test]
+    fn get_node_center_coords_and_pointer_coords_handle_transforms_under_scroll() {
+        use blitz_dom::{Attribute, DocumentConfig, QualName, local_name, ns};
+        use blitz_traits::shell::{ColorScheme, Viewport};
+
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let root_id = doc.root_node().id;
+        let (modal, floating) = {
+            let mut m = doc.mutate();
+            let mk = |m: &mut blitz_dom::DocumentMutator<'_>, style: &str| {
+                m.create_element(
+                    QualName::new(None, ns!(html), local_name!("div")),
+                    vec![Attribute {
+                        name: QualName::new(None, ns!(), local_name!("style")),
+                        value: style.to_string(),
+                    }],
+                )
+            };
+            let spacer = mk(&mut m, "display:block;height:1500px;");
+            let modal = mk(
+                &mut m,
+                "position:fixed;top:50%;left:50%;width:100px;height:60px;transform:translate(-50%, -50%);",
+            );
+            let floating = mk(
+                &mut m,
+                "position:absolute;left:0;top:0;width:80px;height:40px;transform:translate3d(200px, 150px, 0);",
+            );
+            let html =
+                m.create_element(QualName::new(None, ns!(html), local_name!("html")), vec![]);
+            let body = m.create_element(
+                QualName::new(None, ns!(html), local_name!("body")),
+                vec![Attribute {
+                    name: QualName::new(None, ns!(), local_name!("style")),
+                    value: "margin:0;padding:0;".to_string(),
+                }],
+            );
+            m.append_children(root_id, &[html]);
+            m.append_children(html, &[body]);
+            m.append_children(body, &[spacer, modal, floating]);
+            (modal, floating)
+        };
+        doc.resolve_at_time_origin();
+        doc.set_viewport_scroll(blitz_dom::Point { x: 0.0, y: 100.0 });
+
+        // Fixed modal centered at viewport (400, 300)
+        let (mcx, mcy) = get_node_center_coords(&doc, modal).expect("modal center");
+        assert!((mcx - 400.0).abs() < 1.0, "modal client x={mcx}");
+        assert!((mcy - 300.0).abs() < 1.0, "modal client y={mcy}");
+        let mcoords = resolve_pointer_coords(&doc, Some(modal), None, false, "test").unwrap();
+        assert!((mcoords.client_x - 400.0).abs() < 1.0);
+        assert!((mcoords.client_y - 300.0).abs() < 1.0);
+        assert!((mcoords.page_y - 400.0).abs() < 1.0);
+
+        // translate3d(200px, 150px, 0) 80x40 => page center (240, 170), under scroll y=100 => client (240, 70)
+        let (fcx, fcy) = get_node_center_coords(&doc, floating).expect("floating center");
+        assert!((fcx - 240.0).abs() < 1.0, "floating client x={fcx}");
+        assert!((fcy - 70.0).abs() < 1.0, "floating client y={fcy}");
+        let fcoords = resolve_pointer_coords(&doc, Some(floating), None, false, "test").unwrap();
+        assert!((fcoords.client_x - 240.0).abs() < 1.0);
+        assert!((fcoords.client_y - 70.0).abs() < 1.0);
+        assert!((fcoords.page_x - 240.0).abs() < 1.0);
+        assert!((fcoords.page_y - 170.0).abs() < 1.0);
     }
 
     #[test]

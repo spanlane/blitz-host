@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use blitz_host_protocol::{
     ActionRequest, ActionResponse, CaptureRequest, CaptureResponse, ControlRequest,
     ControlResponse, ElementTarget, HostDescriptor, InspectRequest, InspectResponse, KeyModifiers,
-    SettleRequest, SettleResponse,
+    QueryRequest, QueryResponse, ScrollBlock, SettleRequest, SettleResponse,
 };
 use interprocess::TryClone;
 use interprocess::local_socket::Stream;
@@ -114,6 +114,7 @@ impl DebugClient {
             selector: None,
             target: Some(ElementTarget::Id(node_id)),
             max_depth: None,
+            include_attributes: false,
         })
     }
 
@@ -133,7 +134,19 @@ impl DebugClient {
             selector,
             target: Some(target),
             max_depth: None,
+            include_attributes: false,
         })
+    }
+
+    /// Query all matching elements in the live host's DOM.
+    pub fn query(&mut self, req: QueryRequest) -> io::Result<QueryResponse> {
+        match self.send_request(ControlRequest::Query(req))? {
+            ControlResponse::Query(query_resp) => Ok(query_resp),
+            ControlResponse::Error(err) => Err(io::Error::other(err)),
+            other => Err(io::Error::other(format!(
+                "Unexpected response variant for query: {other:?}"
+            ))),
+        }
     }
 
     /// Execute a UI action on the host.
@@ -196,6 +209,16 @@ impl DebugClient {
         window_id: Option<u64>,
         target: impl Into<ElementTarget>,
     ) -> io::Result<ActionResponse> {
+        self.scroll_into_view_with_block(window_id, target, ScrollBlock::Nearest)
+    }
+
+    /// Scroll an element (node ID or CSS selector) into view with an explicit block alignment.
+    pub fn scroll_into_view_with_block(
+        &mut self,
+        window_id: Option<u64>,
+        target: impl Into<ElementTarget>,
+        block: ScrollBlock,
+    ) -> io::Result<ActionResponse> {
         let target = target.into();
         let (node_id, selector) = match &target {
             ElementTarget::Id(id) => (Some(*id), None),
@@ -206,6 +229,7 @@ impl DebugClient {
             node_id,
             selector,
             target: Some(target),
+            block,
         })
     }
 

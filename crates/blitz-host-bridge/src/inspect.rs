@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use blitz_dom::{BaseDocument, NodeData, NodeId};
 use blitz_host_protocol::{InspectRequest, InspectResponse, SemanticNode};
 
@@ -45,8 +47,8 @@ pub fn inspect_document(doc: &BaseDocument, request: InspectRequest) -> InspectR
             continue;
         };
 
-        let (tag, dom_id, role, text) = match &node.data {
-            NodeData::Document(_) => ("#document".to_string(), None, None, None),
+        let (tag, dom_id, role, text, attributes) = match &node.data {
+            NodeData::Document(_) => ("#document".to_string(), None, None, None, BTreeMap::new()),
             NodeData::Element(elem) => {
                 let tag = elem.name.local.to_string();
                 let dom_id = elem.id.as_ref().map(|id| id.to_string());
@@ -64,20 +66,53 @@ pub fn inspect_document(doc: &BaseDocument, request: InspectRequest) -> InspectR
                             .find(|a| &*a.name.local == "value")
                             .map(|a| a.value.to_string())
                     });
-                (tag, dom_id, role, text)
+                let attributes = if request.include_attributes {
+                    elem.attrs
+                        .iter()
+                        .map(|a| (a.name.local.to_string(), a.value.to_string()))
+                        .collect()
+                } else {
+                    BTreeMap::new()
+                };
+                (tag, dom_id, role, text, attributes)
             }
-            NodeData::AnonymousBlock(_) => ("anonymous-block".to_string(), None, None, None),
-            NodeData::Text(t) => ("#text".to_string(), None, None, Some(t.content.clone())),
-            NodeData::Comment { contents } => {
-                ("#comment".to_string(), None, None, Some(contents.clone()))
-            }
+            NodeData::AnonymousBlock(_) => (
+                "anonymous-block".to_string(),
+                None,
+                None,
+                None,
+                BTreeMap::new(),
+            ),
+            NodeData::Text(t) => (
+                "#text".to_string(),
+                None,
+                None,
+                Some(t.content.clone()),
+                BTreeMap::new(),
+            ),
+            NodeData::Comment { contents } => (
+                "#comment".to_string(),
+                None,
+                None,
+                Some(contents.clone()),
+                BTreeMap::new(),
+            ),
         };
 
         let bounds = match &node.data {
             NodeData::Element(_) | NodeData::AnonymousBlock(_) | NodeData::Document(_) => {
-                let layout = node.final_layout();
-                let pos = node.absolute_position(0.0, 0.0);
-                Some([pos.x, pos.y, layout.size.width, layout.size.height])
+                if let Some(rect) = doc.transformed_border_box_in_page(node_id) {
+                    Some([
+                        rect.x as f32,
+                        rect.y as f32,
+                        rect.width as f32,
+                        rect.height as f32,
+                    ])
+                } else {
+                    let layout = node.final_layout();
+                    let pos = node.absolute_position(0.0, 0.0);
+                    Some([pos.x, pos.y, layout.size.width, layout.size.height])
+                }
             }
             _ => None,
         };
@@ -124,6 +159,7 @@ pub fn inspect_document(doc: &BaseDocument, request: InspectRequest) -> InspectR
             active,
             scroll_offset,
             children: children_ids,
+            attributes,
         });
     }
 

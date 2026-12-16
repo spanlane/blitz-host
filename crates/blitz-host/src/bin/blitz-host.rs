@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use blitz_host::client::{DebugClient, TargetSelector};
-use blitz_host::protocol::{ElementTarget, InspectRequest, KeyModifiers};
+use blitz_host::protocol::{ElementTarget, InspectRequest, KeyModifiers, QueryRequest, ScrollBlock};
 
 fn print_main_help() {
     println!(
@@ -18,6 +18,7 @@ USAGE:
 SUBCOMMANDS:
     list [OPTIONS]                 List active, reachable Blitz desktop host processes (JSON)
     inspect [TARGET] [OPTIONS]     Inspect live window semantic DOM & layout tree (JSON)
+    query <SELECTOR> [OPTIONS]     Query all matching elements in live DOM in document order (JSON)
     capture [TARGET] -o <FILE>     Capture live visual screenshot or node crop (mandatory -o, JSON)
     focus <TARGET> [OPTIONS]       Focus target element (auto-settles, JSON)
     scroll-into-view <TARGET> [OPTIONS]  Scroll target element into the viewport (JSON)
@@ -152,6 +153,7 @@ OPTIONS:
     -o, --output <PATH>      Save full formatted DOM JSON to file and print compact metadata on stdout
     --node, -n <NODE_ID>     Target specific root node/subtree ID
     --selector, -s <SEL>     Target specific root element by CSS selector
+    --include-attributes     Include all HTML attributes on each returned SemanticNode
         --pid <PID>          Target specific host process by OS process ID
         --window <ID>        Target specific window ID (optional, defaults to primary window)
     -h, --help               Print help information
@@ -187,6 +189,7 @@ ARGUMENTS:
 OPTIONS:
     --node, -n <NODE_ID>     Target specific node ID
     --selector, -s <SEL>     Target specific element by CSS selector
+        --no-settle          Skip post-action 2-frame settle wait
         --pid <PID>          Target specific host process by OS process ID
         --window <ID>        Target specific window ID (optional, defaults to primary window)
     -h, --help               Print help information
@@ -250,6 +253,7 @@ ARGUMENTS:
 OPTIONS:
     --node, -n <NODE_ID>     Target specific node ID
     --selector, -s <SEL>     Target specific element by CSS selector
+    --block <ALIGNMENT>      Block-axis alignment: nearest (default), start, center, end
         --pid <PID>          Target specific host process by OS process ID
         --window <ID>        Target specific window ID (optional, defaults to primary window)
     -h, --help               Print help information
@@ -317,6 +321,7 @@ ARGUMENTS:
 OPTIONS:
     --node, -n <NODE_ID>     Target specific node ID
     --selector, -s <SEL>     Target specific element by CSS selector
+        --no-settle          Skip post-action 2-frame settle wait
         --pid <PID>          Target specific host process by OS process ID
         --window <ID>        Target specific window ID (optional, defaults to primary window)
     -h, --help               Print help information
@@ -544,6 +549,142 @@ EXAMPLES:
     );
 }
 
+fn print_query_help() {
+    println!(
+        r##"blitz-host-query: Query all matching elements in a live Blitz window DOM.
+
+USAGE:
+    blitz-host query <SELECTOR> [OPTIONS] [DESCRIPTOR_PATH]
+
+ARGUMENTS:
+    <SELECTOR>                   CSS selector to evaluate with query_selector_all
+    [DESCRIPTOR_PATH]            Path to host descriptor JSON (auto-discovered if omitted)
+
+OPTIONS:
+    --scope <TARGET>             Restrict query to descendants of target (node ID or CSS selector)
+    --attrs <CSV>                Comma-separated list of HTML attribute names to include
+    --exclude-within <SELECTOR>  Exclude matches with a strict ancestor matching this CSS selector
+        --pid <PID>              Target specific host process by OS process ID
+        --window <ID>            Target specific window ID (optional, defaults to primary window)
+    -h, --help                   Print help information
+
+OUTPUT:
+    Prints QueryResponse JSON on stdout with matched elements in document order.
+"##
+    );
+}
+
+fn parse_no_settle_flag(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--no-settle")
+}
+
+fn parse_include_attributes_flag(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--include-attributes")
+}
+
+fn parse_scroll_block_arg(args: &[String]) -> Result<ScrollBlock, String> {
+    let mut raw: Option<&str> = None;
+    for i in 0..args.len() {
+        if args[i] == "--block" && i + 1 < args.len() {
+            raw = Some(args[i + 1].as_str());
+        } else if let Some(rest) = args[i].strip_prefix("--block=") {
+            raw = Some(rest);
+        }
+    }
+    match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("nearest") => Ok(ScrollBlock::Nearest),
+        Some("start") => Ok(ScrollBlock::Start),
+        Some("center") => Ok(ScrollBlock::Center),
+        Some("end") => Ok(ScrollBlock::End),
+        Some(other) => Err(format!(
+            "Invalid --block value '{other}': expected one of nearest, start, center, end"
+        )),
+    }
+}
+
+fn parse_query_args(subargs: &[String]) -> Result<QueryRequest, String> {
+    let mut positional = Vec::new();
+    let mut scope: Option<ElementTarget> = None;
+    let mut attributes: Vec<String> = Vec::new();
+    let mut exclude_within: Option<String> = None;
+    let mut skip_next = false;
+
+    for i in 0..subargs.len() {
+        let arg = &subargs[i];
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if arg == "--scope" {
+            if i + 1 >= subargs.len() {
+                return Err("Option '--scope' requires a value".to_string());
+            }
+            scope = Some(ElementTarget::from(subargs[i + 1].as_str()));
+            skip_next = true;
+            continue;
+        }
+        if let Some(rest) = arg.strip_prefix("--scope=") {
+            scope = Some(ElementTarget::from(rest));
+            continue;
+        }
+        if arg == "--attrs" {
+            if i + 1 >= subargs.len() {
+                return Err("Option '--attrs' requires a comma-separated value".to_string());
+            }
+            attributes.extend(
+                subargs[i + 1]
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string),
+            );
+            skip_next = true;
+            continue;
+        }
+        if let Some(rest) = arg.strip_prefix("--attrs=") {
+            attributes.extend(
+                rest.split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string),
+            );
+            continue;
+        }
+        if arg == "--exclude-within" {
+            if i + 1 >= subargs.len() {
+                return Err("Option '--exclude-within' requires a CSS selector value".to_string());
+            }
+            exclude_within = Some(subargs[i + 1].clone());
+            skip_next = true;
+            continue;
+        }
+        if let Some(rest) = arg.strip_prefix("--exclude-within=") {
+            exclude_within = Some(rest.to_string());
+            continue;
+        }
+        if arg == "--pid" || arg == "--window" || arg == "--window-id" {
+            skip_next = true;
+            continue;
+        }
+        if arg.starts_with('-') || is_explicit_descriptor_or_socket(arg) {
+            continue;
+        }
+        positional.push(arg.as_str());
+    }
+
+    let Some(selector) = positional.first() else {
+        return Err("'query' requires a <SELECTOR> argument.".to_string());
+    };
+
+    Ok(QueryRequest {
+        window_id: parse_window_arg(subargs),
+        selector: (*selector).to_string(),
+        scope,
+        attributes,
+        exclude_within,
+    })
+}
+
 fn parse_coords_arg(args: &[String]) -> (Option<f32>, Option<f32>) {
     let mut x = None;
     let mut y = None;
@@ -690,6 +831,10 @@ fn determine_selector(args: &[String]) -> TargetSelector {
             || arg == "--pid"
             || arg == "--window"
             || arg == "--window-id"
+            || arg == "--scope"
+            || arg == "--attrs"
+            || arg == "--exclude-within"
+            || arg == "--block"
         {
             skip_next = true;
             continue;
@@ -843,7 +988,9 @@ fn handle_move_command(subargs: &[String]) -> Result<(), Box<dyn std::error::Err
         client.descriptor().pid
     );
     let act_res = client.mouse_move_target(window_id, target, coords, None)?;
-    let _ = client.settle_window(window_id, 2)?;
+    if !parse_no_settle_flag(subargs) {
+        let _ = client.settle_window(window_id, 2)?;
+    }
     println!("{}", serde_json::to_string_pretty(&act_res)?);
     if !act_res.success {
         if let Some(msg) = &act_res.message {
@@ -924,7 +1071,9 @@ fn handle_down_command(subargs: &[String]) -> Result<(), Box<dyn std::error::Err
         client.descriptor().pid
     );
     let act_res = client.mouse_down_target(window_id, target, coords, button.as_deref(), None)?;
-    let _ = client.settle_window(window_id, 2)?;
+    if !parse_no_settle_flag(subargs) {
+        let _ = client.settle_window(window_id, 2)?;
+    }
     println!("{}", serde_json::to_string_pretty(&act_res)?);
     if !act_res.success {
         if let Some(msg) = &act_res.message {
@@ -1005,7 +1154,9 @@ fn handle_up_command(subargs: &[String]) -> Result<(), Box<dyn std::error::Error
         client.descriptor().pid
     );
     let act_res = client.mouse_up_target(window_id, target, coords, button.as_deref(), None)?;
-    let _ = client.settle_window(window_id, 2)?;
+    if !parse_no_settle_flag(subargs) {
+        let _ = client.settle_window(window_id, 2)?;
+    }
     println!("{}", serde_json::to_string_pretty(&act_res)?);
     if !act_res.success {
         if let Some(msg) = &act_res.message {
@@ -1101,7 +1252,9 @@ fn handle_wheel_command(subargs: &[String]) -> Result<(), Box<dyn std::error::Er
         client.descriptor().pid
     );
     let act_res = client.wheel_target(window_id, target, coords, dx, dy, None)?;
-    let _ = client.settle_window(window_id, 2)?;
+    if !parse_no_settle_flag(subargs) {
+        let _ = client.settle_window(window_id, 2)?;
+    }
     println!("{}", serde_json::to_string_pretty(&act_res)?);
     if !act_res.success {
         if let Some(msg) = &act_res.message {
@@ -1165,7 +1318,9 @@ fn handle_drag_command(subargs: &[String]) -> Result<(), Box<dyn std::error::Err
         client.descriptor().pid
     );
     let act_res = client.drag_target(from_target, to_target)?;
-    let _ = client.settle_window(window_id, 2)?;
+    if !parse_no_settle_flag(subargs) {
+        let _ = client.settle_window(window_id, 2)?;
+    }
     println!("{}", serde_json::to_string_pretty(&act_res)?);
     if !act_res.success {
         if let Some(msg) = &act_res.message {
@@ -1242,7 +1397,9 @@ fn handle_click_command(subargs: &[String]) -> Result<(), Box<dyn std::error::Er
         client.descriptor().pid
     );
     let act_res = client.click_target_window(window_id, target)?;
-    let _settle_res = client.settle_window(window_id, 2)?;
+    if !parse_no_settle_flag(subargs) {
+        let _settle_res = client.settle_window(window_id, 2)?;
+    }
     println!("{}", serde_json::to_string_pretty(&act_res)?);
     if !act_res.success {
         if let Some(msg) = &act_res.message {
@@ -1337,6 +1494,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             let mut req = InspectRequest {
                 window_id,
+                include_attributes: parse_include_attributes_flag(subargs),
                 ..Default::default()
             };
             if let Some(t) = target {
@@ -1384,6 +1542,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
 
             if response.node_count == 0 && response.message.is_some() {
+                if let Some(msg) = &response.message {
+                    eprintln!("Error: {msg}");
+                }
+                std::process::exit(1);
+            }
+            Ok(())
+        }
+        "query" => {
+            let subargs = &args[2..];
+            if subargs.iter().any(|a| a == "-h" || a == "--help") {
+                print_query_help();
+                return Ok(());
+            }
+
+            let req = match parse_query_args(subargs) {
+                Ok(r) => r,
+                Err(err) => {
+                    eprintln!("Error: {err}");
+                    eprintln!("Run 'blitz-host query --help' for usage.");
+                    std::process::exit(1);
+                }
+            };
+
+            let selector = determine_selector(subargs);
+            let mut client = connect_cli_client(&selector);
+            let response = client.query(req)?;
+            println!("{}", serde_json::to_string_pretty(&response)?);
+            if response.matches.is_empty() && response.message.is_some() {
                 if let Some(msg) = &response.message {
                     eprintln!("Error: {msg}");
                 }
@@ -1588,6 +1774,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     || arg == "-n"
                     || arg == "--selector"
                     || arg == "-s"
+                    || arg == "--block"
                 {
                     skip_next = true;
                     continue;
@@ -1597,6 +1784,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 positional.push(arg.as_str());
             }
+
+            let block = match parse_scroll_block_arg(subargs) {
+                Ok(b) => b,
+                Err(err) => {
+                    eprintln!("Error: {err}");
+                    eprintln!("Run 'blitz-host scroll-into-view --help' for usage.");
+                    std::process::exit(1);
+                }
+            };
 
             let target = parse_target_flag(subargs)
                 .or_else(|| positional.first().map(|s| ElementTarget::from(*s)));
@@ -1613,11 +1809,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut client = connect_cli_client(&selector);
 
             eprintln!(
-                "Dispatching scroll-into-view action to target '{}' (PID: {})...",
+                "Dispatching scroll-into-view action to target '{}' (block: {:?}) (PID: {})...",
                 target,
+                block,
                 client.descriptor().pid
             );
-            let act_res = client.scroll_into_view(window_id, target)?;
+            let act_res = client.scroll_into_view_with_block(window_id, target, block)?;
             let _settle_res = client.settle_window(window_id, 2)?;
             println!("{}", serde_json::to_string_pretty(&act_res)?);
             if !act_res.success {
@@ -1783,7 +1980,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 client.descriptor().pid
             );
             let act_res = client.key_target(window_id, target, &key_str, modifiers)?;
-            let _settle_res = client.settle_window(window_id, 2)?;
+            if !parse_no_settle_flag(subargs) {
+                let _settle_res = client.settle_window(window_id, 2)?;
+            }
             println!("{}", serde_json::to_string_pretty(&act_res)?);
             if !act_res.success {
                 if let Some(msg) = &act_res.message {
@@ -1834,5 +2033,84 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|v| (*v).to_string()).collect()
+    }
+
+    #[test]
+    fn test_parse_query_args_full_and_defaults() {
+        let req = parse_query_args(&s(&[
+            "h2, [data-slot='preview']",
+            "--scope",
+            "#main",
+            "--attrs",
+            "data-slot, data-lens-component",
+            "--exclude-within",
+            "[data-slot='preview']",
+            "--pid",
+            "1234",
+            "--window",
+            "9",
+        ]))
+        .expect("query args must parse");
+
+        assert_eq!(req.selector, "h2, [data-slot='preview']");
+        assert_eq!(req.scope, Some(ElementTarget::Selector("#main".to_string())));
+        assert_eq!(
+            req.attributes,
+            vec!["data-slot".to_string(), "data-lens-component".to_string()]
+        );
+        assert_eq!(
+            req.exclude_within.as_deref(),
+            Some("[data-slot='preview']")
+        );
+        assert_eq!(req.window_id, Some(9));
+
+        let minimal = parse_query_args(&s(&["button"])).expect("minimal query must parse");
+        assert_eq!(minimal.selector, "button");
+        assert!(minimal.scope.is_none());
+        assert!(minimal.attributes.is_empty());
+        assert!(minimal.exclude_within.is_none());
+    }
+
+    #[test]
+    fn test_parse_scroll_block_arg() {
+        assert_eq!(
+            parse_scroll_block_arg(&s(&["#target"])).unwrap(),
+            ScrollBlock::Nearest
+        );
+        assert_eq!(
+            parse_scroll_block_arg(&s(&["#target", "--block", "center"])).unwrap(),
+            ScrollBlock::Center
+        );
+        assert_eq!(
+            parse_scroll_block_arg(&s(&["#target", "--block=start"])).unwrap(),
+            ScrollBlock::Start
+        );
+        assert_eq!(
+            parse_scroll_block_arg(&s(&["#target", "--block", "end"])).unwrap(),
+            ScrollBlock::End
+        );
+        assert!(parse_scroll_block_arg(&s(&["#target", "--block", "invalid"])).is_err());
+    }
+
+    #[test]
+    fn test_parse_include_attributes_and_no_settle_flags() {
+        assert!(!parse_include_attributes_flag(&s(&["#root"])));
+        assert!(parse_include_attributes_flag(&s(&[
+            "#root",
+            "--include-attributes"
+        ])));
+
+        assert!(!parse_no_settle_flag(&s(&["#btn"])));
+        assert!(parse_no_settle_flag(&s(&["#btn", "--no-settle"])));
+        assert!(parse_no_settle_flag(&s(&["Enter", "--no-settle"])));
     }
 }

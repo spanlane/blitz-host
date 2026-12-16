@@ -293,15 +293,17 @@ impl HostControl {
         };
 
         match action_req {
-            ActionRequest::ScrollIntoView { .. } => {
+            ActionRequest::ScrollIntoView { block, .. } => {
                 let node_id = resolved_target.ok_or_else(|| {
                     "ScrollIntoView requires a target node or selector".to_string()
                 })?;
                 let nid = blitz_dom::NodeId::from_u64(node_id);
                 #[cfg(feature = "dioxus-native")]
-                let ok = crate::dispatch::dispatch_scroll_into_view_rc(doc_rc, nid);
+                let ok = crate::dispatch::dispatch_scroll_into_view_with_block_rc(
+                    doc_rc, nid, *block,
+                );
                 #[cfg(not(feature = "dioxus-native"))]
-                let ok = scroll_into_view_raw(&mut doc_rc.borrow_mut(), nid);
+                let ok = scroll_into_view_raw(&mut doc_rc.borrow_mut(), nid, *block);
                 if !ok {
                     return Err(format!("Node #{node_id} not found in document"));
                 }
@@ -558,15 +560,16 @@ impl HostControl {
         )?;
 
         match action_req {
-            ActionRequest::ScrollIntoView { .. } => {
+            ActionRequest::ScrollIntoView { block, .. } => {
                 let node_id = resolved_target.ok_or_else(|| {
                     "ScrollIntoView requires a target node or selector".to_string()
                 })?;
                 let nid = blitz_dom::NodeId::from_u64(node_id);
                 #[cfg(feature = "dioxus-native")]
-                let ok = crate::dispatch::dispatch_scroll_into_view(base_doc, nid);
+                let ok =
+                    crate::dispatch::dispatch_scroll_into_view_with_block(base_doc, nid, *block);
                 #[cfg(not(feature = "dioxus-native"))]
-                let ok = scroll_into_view_raw(base_doc, nid);
+                let ok = scroll_into_view_raw(base_doc, nid, *block);
                 if !ok {
                     return Err(format!("Node #{node_id} not found in document"));
                 }
@@ -833,14 +836,24 @@ pub fn init_if_debug_default() -> bool {
 }
 
 #[cfg(not(feature = "dioxus-native"))]
-fn scroll_into_view_raw(doc: &mut BaseDocument, node_id: blitz_dom::NodeId) -> bool {
+fn scroll_into_view_raw(
+    doc: &mut BaseDocument,
+    node_id: blitz_dom::NodeId,
+    block: blitz_host_protocol::ScrollBlock,
+) -> bool {
     if doc.get_node(node_id).is_none() {
         return false;
     }
+    let block_pos = match block {
+        blitz_host_protocol::ScrollBlock::Nearest => blitz_dom::ScrollLogicalPosition::Nearest,
+        blitz_host_protocol::ScrollBlock::Start => blitz_dom::ScrollLogicalPosition::Start,
+        blitz_host_protocol::ScrollBlock::Center => blitz_dom::ScrollLogicalPosition::Center,
+        blitz_host_protocol::ScrollBlock::End => blitz_dom::ScrollLogicalPosition::End,
+    };
     doc.scroll_into_view(
         node_id,
         blitz_dom::ScrollBehavior::Instant,
-        blitz_dom::ScrollLogicalPosition::Nearest,
+        block_pos,
         blitz_dom::ScrollLogicalPosition::Nearest,
     );
     doc.shell_provider.request_redraw();

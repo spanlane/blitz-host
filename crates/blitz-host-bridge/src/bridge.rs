@@ -127,6 +127,11 @@ impl HostBridge {
                     bridge_req.respond(ControlResponse::CaptureSuccess(response));
                     responded += 1;
                 }
+                ControlRequest::Query(query_req) => {
+                    let response = crate::target::query_nodes_in_doc(doc, query_req);
+                    bridge_req.respond(ControlResponse::Query(response));
+                    responded += 1;
+                }
             }
         }
 
@@ -207,6 +212,14 @@ impl HostBridge {
                         crate::capture::capture_document(&mut doc, capture_req.clone())
                     };
                     bridge_req.respond(ControlResponse::CaptureSuccess(response));
+                    responded += 1;
+                }
+                ControlRequest::Query(query_req) => {
+                    let response = {
+                        let doc = doc_rc.borrow();
+                        crate::target::query_nodes_in_doc(&doc, query_req)
+                    };
+                    bridge_req.respond(ControlResponse::Query(response));
                     responded += 1;
                 }
             }

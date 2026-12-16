@@ -35,24 +35,31 @@ pub fn capture_document_node_png(
             .get_node(nid)
             .ok_or_else(|| format!("Target node #{target_id} not found in document"))?;
 
-        let pos = node.absolute_position(0.0, 0.0);
         let vp_scroll = doc.viewport_scroll();
-        let vis_x = pos.x as f64 - vp_scroll.x;
-        let vis_y = pos.y as f64 - vp_scroll.y;
-        let size = node.final_layout().size;
+        let (vis_x, vis_y, css_w, css_h) = if let Some(rect) = doc.bounding_client_rect(nid) {
+            (rect.x, rect.y, rect.width, rect.height)
+        } else {
+            let pos = node.absolute_position(0.0, 0.0);
+            let size = node.final_layout().size;
+            (
+                pos.x as f64 - vp_scroll.x,
+                pos.y as f64 - vp_scroll.y,
+                size.width as f64,
+                size.height as f64,
+            )
+        };
 
-        if size.width <= 0.0 || size.height <= 0.0 {
+        if css_w <= 0.0 || css_h <= 0.0 {
             return Err(format!(
-                "Target node #{target_id} has zero or invalid layout dimensions ({}x{})",
-                size.width, size.height
+                "Target node #{target_id} has zero or invalid layout dimensions ({css_w}x{css_h})"
             ));
         }
 
         // Convert CSS points/pixels to physical buffer pixels
         let crop_x = (vis_x * scale).round() as i32;
         let crop_y = (vis_y * scale).round() as i32;
-        let crop_w = (size.width as f64 * scale).round() as i32;
-        let crop_h = (size.height as f64 * scale).round() as i32;
+        let crop_w = (css_w * scale).round() as i32;
+        let crop_h = (css_h * scale).round() as i32;
 
         let left = crop_x.max(0).min(width as i32) as u32;
         let top = crop_y.max(0).min(height as i32) as u32;
@@ -65,7 +72,7 @@ pub fn capture_document_node_png(
         if final_w == 0 || final_h == 0 {
             return Err(format!(
                 "Target node #{target_id} has no visible pixels in viewport (bounds: [{}, {}, {}, {}], viewport: {}x{}, viewport_scroll: [{}, {}])",
-                pos.x, pos.y, size.width, size.height, width, height, vp_scroll.x, vp_scroll.y
+                vis_x, vis_y, css_w, css_h, width, height, vp_scroll.x, vp_scroll.y
             ));
         }
 
@@ -338,6 +345,90 @@ mod tests {
             pixel,
             (255, 0, 0, 255),
             "center pixel must be red (not double-scaled off-crop)"
+        );
+    }
+
+    #[test]
+    fn capture_transformed_modal_and_translate3d_crops_visual_rect() {
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let root_id = doc.root_node().id;
+        let (modal, floating) = {
+            let mut m = doc.mutate();
+            let modal = div(
+                &mut m,
+                "position:fixed;top:50%;left:50%;width:100px;height:60px;transform:translate(-50%, -50%);background:#00ff00;",
+            );
+            let floating = div(
+                &mut m,
+                "position:absolute;left:0;top:0;width:80px;height:40px;transform:translate3d(200px, 150px, 0);background:#0000ff;",
+            );
+            let html =
+                m.create_element(QualName::new(None, ns!(html), local_name!("html")), vec![]);
+            let body = m.create_element(
+                QualName::new(None, ns!(html), local_name!("body")),
+                vec![Attribute {
+                    name: QualName::new(None, ns!(), local_name!("style")),
+                    value: "margin:0;padding:0;".to_string(),
+                }],
+            );
+            m.append_children(root_id, &[html]);
+            m.append_children(html, &[body]);
+            m.append_children(body, &[modal, floating]);
+            (modal, floating)
+        };
+        doc.resolve_at_time_origin();
+
+        let modal_rect = doc
+            .bounding_client_rect(modal)
+            .expect("modal bounding_client_rect");
+        assert!((modal_rect.x - 350.0).abs() < 1.0, "modal x={}", modal_rect.x);
+        assert!((modal_rect.y - 270.0).abs() < 1.0, "modal y={}", modal_rect.y);
+
+        let (mw, mh, _, modal_png) = capture_document_node_png(&mut doc, Some(modal.as_u64()))
+            .expect("modal capture must succeed");
+        assert_eq!((mw, mh), (100, 60));
+        let mut reader = png::Decoder::new(modal_png.as_slice())
+            .read_info()
+            .expect("valid PNG");
+        let mut buf = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut buf).expect("decode PNG");
+        let idx = ((info.height / 2) * info.width + (info.width / 2)) as usize * 4;
+        assert_eq!(
+            (buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]),
+            (0, 255, 0, 255),
+            "modal center pixel must be green (cropped at transformed visual rect)"
+        );
+
+        let float_rect = doc
+            .bounding_client_rect(floating)
+            .expect("floating bounding_client_rect");
+        assert!(
+            (float_rect.x - 200.0).abs() < 1.0,
+            "floating x={}",
+            float_rect.x
+        );
+        assert!(
+            (float_rect.y - 150.0).abs() < 1.0,
+            "floating y={}",
+            float_rect.y
+        );
+
+        let (fw, fh, _, float_png) = capture_document_node_png(&mut doc, Some(floating.as_u64()))
+            .expect("floating capture must succeed");
+        assert_eq!((fw, fh), (80, 40));
+        let mut reader = png::Decoder::new(float_png.as_slice())
+            .read_info()
+            .expect("valid PNG");
+        let mut buf = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut buf).expect("decode PNG");
+        let idx = ((info.height / 2) * info.width + (info.width / 2)) as usize * 4;
+        assert_eq!(
+            (buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]),
+            (0, 0, 255, 255),
+            "floating center pixel must be blue (cropped at translate3d visual rect)"
         );
     }
 }

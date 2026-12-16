@@ -12,9 +12,9 @@ exclude = [".github/**", "release-plz.toml"]
 description = "Canonical facade, CLI, and host control plane for live Blitz desktop applications"
 
 [dependencies]
-blitz-host-protocol = { version = "0.3.17", path = "../blitz-host-protocol" }
-blitz-host-transport = { version = "0.3.17", path = "../blitz-host-transport" }
-blitz-host-bridge = { version = "0.3.17", path = "../blitz-host-bridge" }
+blitz-host-protocol = { version = "0.3.18", path = "../blitz-host-protocol" }
+blitz-host-transport = { version = "0.3.18", path = "../blitz-host-transport" }
+blitz-host-bridge = { version = "0.3.18", path = "../blitz-host-bridge" }
 blitz-dom = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.17", default-features = false }
 blitz-traits = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.17" }
 serde = { version = "1.0", features = ["derive"] }
