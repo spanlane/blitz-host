@@ -87,8 +87,8 @@ pub fn capture_document_node_png(
                 AntiAliasing::default(),
             );
 
-            // Paint the live Blitz document scene
-            blitz_paint::paint_scene(scene, doc, scale, width, height, 0, 0);
+            // Paint the live Blitz document scene (visual_zoom = 1.0; HiDPI scale is already in doc.viewport())
+            blitz_paint::paint_scene(scene, doc, 1.0, width, height, 0, 0);
         },
         width,
         height,
@@ -288,5 +288,56 @@ mod tests {
         assert_eq!(id, Some(target.as_u64()));
         assert_eq!((w, h), (120, 80));
         assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+    }
+
+    #[test]
+    fn capture_node_at_retina_scale_avoids_double_scaling() {
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(400, 200, 2.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let root_id = doc.root_node().id;
+        let target = {
+            let mut m = doc.mutate();
+            let target = div(
+                &mut m,
+                "position:absolute;left:120px;top:40px;width:60px;height:40px;background:#ff0000;",
+            );
+            let html =
+                m.create_element(QualName::new(None, ns!(html), local_name!("html")), vec![]);
+            let body = m.create_element(
+                QualName::new(None, ns!(html), local_name!("body")),
+                vec![Attribute {
+                    name: QualName::new(None, ns!(), local_name!("style")),
+                    value: "margin:0;padding:0;".to_string(),
+                }],
+            );
+            m.append_children(root_id, &[html]);
+            m.append_children(html, &[body]);
+            m.append_children(body, &[target]);
+            target
+        };
+        doc.resolve_at_time_origin();
+
+        let (w, h, id, png_bytes) = capture_document_node_png(&mut doc, Some(target.as_u64()))
+            .expect("Retina capture must succeed");
+        assert_eq!(id, Some(target.as_u64()));
+        assert_eq!((w, h), (120, 80));
+
+        let decoder = png::Decoder::new(png_bytes.as_slice());
+        let mut reader = decoder.read_info().expect("valid PNG header");
+        let mut buf = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut buf).expect("decode PNG frame");
+        assert_eq!((info.width, info.height), (120, 80));
+
+        let cx = (info.width / 2) as usize;
+        let cy = (info.height / 2) as usize;
+        let idx = (cy * info.width as usize + cx) * 4;
+        let pixel = (buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]);
+        assert_eq!(
+            pixel,
+            (255, 0, 0, 255),
+            "center pixel must be red (not double-scaled off-crop)"
+        );
     }
 }
