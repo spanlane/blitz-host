@@ -194,11 +194,7 @@ pub fn get_node_center_coords(doc: &BaseDocument, node_id: NodeId) -> Option<(f3
     ))
 }
 
-fn pointer_coords_from_client(
-    doc: &BaseDocument,
-    client_x: f32,
-    client_y: f32,
-) -> PointerCoords {
+fn pointer_coords_from_client(doc: &BaseDocument, client_x: f32, client_y: f32) -> PointerCoords {
     let scroll = doc.viewport_scroll();
     let page_x = client_x + scroll.x as f32;
     let page_y = client_y + scroll.y as f32;
@@ -812,7 +808,9 @@ pub fn dispatch_key(
         let mut driver = EventDriver::new(doc, HostDioxusEventHandler { doc_handle: None });
         #[cfg(target_os = "macos")]
         if let Some(cmd) = apple_cmd {
-            driver.handle_ui_event(UiEvent::untimed(UiEventData::AppleStandardKeybinding(SmolStr::new_static(cmd))));
+            driver.handle_ui_event(UiEvent::untimed(UiEventData::AppleStandardKeybinding(
+                SmolStr::new_static(cmd),
+            )));
         }
         driver.handle_ui_event(UiEvent::untimed(UiEventData::KeyDown(key_down)));
         driver.handle_ui_event(UiEvent::untimed(UiEventData::KeyUp(key_up)));
@@ -883,7 +881,9 @@ pub fn dispatch_key_rc(
         );
         #[cfg(target_os = "macos")]
         if let Some(cmd) = apple_cmd {
-            driver.handle_ui_event(UiEvent::untimed(UiEventData::AppleStandardKeybinding(SmolStr::new_static(cmd))));
+            driver.handle_ui_event(UiEvent::untimed(UiEventData::AppleStandardKeybinding(
+                SmolStr::new_static(cmd),
+            )));
         }
         #[cfg(not(target_os = "macos"))]
         let _ = apple_cmd;
@@ -1142,7 +1142,7 @@ pub fn dispatch_wheel(
 ) -> Result<NodeId, String> {
     let ptr_coords = resolve_pointer_coords(doc, target_node_id, coords, true, "wheel")?;
 
-    let _ = doc.set_hover_to(ptr_coords.page_x, ptr_coords.page_y);
+    let _ = doc.set_hover_to(ptr_coords.client_x, ptr_coords.client_y);
 
     let resolved_nid = doc
         .get_hover_node_id()
@@ -1187,7 +1187,7 @@ pub fn dispatch_wheel_rc(
         let mut doc = doc_rc.borrow_mut();
         let ptr_coords = resolve_pointer_coords(&doc, target_node_id, coords, true, "wheel")?;
 
-        let _ = doc.set_hover_to(ptr_coords.page_x, ptr_coords.page_y);
+        let _ = doc.set_hover_to(ptr_coords.client_x, ptr_coords.client_y);
 
         let resolved_nid = doc
             .get_hover_node_id()
@@ -1907,9 +1907,10 @@ mod tests {
 
         let doc_rc = Rc::clone(&dx_doc.inner);
         let scroll_y = 700.0_f64;
-        doc_rc
-            .borrow_mut()
-            .set_viewport_scroll(blitz_dom::Point { x: 0.0, y: scroll_y });
+        doc_rc.borrow_mut().set_viewport_scroll(blitz_dom::Point {
+            x: 0.0,
+            y: scroll_y,
+        });
 
         let (fixed_shield, scrolled_target) = {
             let doc = doc_rc.borrow();
@@ -1993,5 +1994,68 @@ mod tests {
             Modifiers::empty(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn test_dispatch_wheel_resolves_scrolled_target_via_viewport_coords() {
+        use blitz_dom::{Attribute, DocumentConfig, QualName, local_name, ns};
+        use blitz_traits::shell::{ColorScheme, Viewport};
+
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let root_id = doc.root_node().id;
+        let (target_a, target_b) = {
+            let mut m = doc.mutate();
+            let mk = |m: &mut blitz_dom::DocumentMutator, style: &str| {
+                m.create_element(
+                    QualName::new(None, ns!(html), local_name!("div")),
+                    vec![Attribute {
+                        name: QualName::new(None, ns!(), local_name!("style")),
+                        value: style.to_string(),
+                    }],
+                )
+            };
+            let spacer_top = mk(&mut m, "display:block;height:250px;");
+            let target_a = mk(&mut m, "display:block;width:200px;height:60px;");
+            let spacer_mid = mk(&mut m, "display:block;height:140px;");
+            let target_b = mk(&mut m, "display:block;width:200px;height:60px;");
+            let spacer_bot = mk(&mut m, "display:block;height:1000px;");
+            let html =
+                m.create_element(QualName::new(None, ns!(html), local_name!("html")), vec![]);
+            let body = m.create_element(
+                QualName::new(None, ns!(html), local_name!("body")),
+                vec![Attribute {
+                    name: QualName::new(None, ns!(), local_name!("style")),
+                    value: "margin:0;padding:0;".to_string(),
+                }],
+            );
+            m.append_children(root_id, &[html]);
+            m.append_children(html, &[body]);
+            m.append_children(
+                body,
+                &[spacer_top, target_a, spacer_mid, target_b, spacer_bot],
+            );
+            (target_a, target_b)
+        };
+        doc.resolve_at_time_origin();
+        // Scroll viewport down by 200px:
+        // - target_a is at page y=250..310 => client y=50..110 (center client y=80, page y=280)
+        // - target_b is at page y=450..510 => would be hit if page_y (280) were double-scrolled (+200 = 480)
+        doc.set_viewport_scroll(blitz_dom::Point { x: 0.0, y: 200.0 });
+
+        let resolved = dispatch_wheel(&mut doc, Some(target_a), None, 0.0, 0.0, Modifiers::empty())
+            .expect("dispatch_wheel");
+        assert_eq!(resolved, target_a);
+        assert_ne!(resolved, target_b);
+        assert_eq!(doc.get_hover_node_id(), Some(target_a));
+
+        let doc_rc = Rc::new(RefCell::new(doc));
+        let resolved_rc =
+            dispatch_wheel_rc(&doc_rc, Some(target_a), None, 0.0, 0.0, Modifiers::empty())
+                .expect("dispatch_wheel_rc");
+        assert_eq!(resolved_rc, target_a);
+        assert_eq!(doc_rc.borrow().get_hover_node_id(), Some(target_a));
     }
 }
