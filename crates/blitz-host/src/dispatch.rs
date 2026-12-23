@@ -404,13 +404,90 @@ pub fn dispatch_click(doc: &BaseDocument, node_id: NodeId, modifiers: Modifiers)
     }
 }
 
-/// Dispatch a pointer-modality click event on `doc_rc`, updating pointer focus modality
-/// (`FocusSource::Pointer`) before delivering `"click"` with a target-aware `NativePointerData`.
+fn is_same_or_descendant(doc: &BaseDocument, candidate_id: NodeId, ancestor_id: NodeId) -> bool {
+    let mut current = Some(candidate_id);
+    while let Some(id) = current {
+        if id == ancestor_id {
+            return true;
+        }
+        current = doc.get_node(id).and_then(|n| n.parent);
+    }
+    false
+}
+
+fn can_hit_click_target(doc: &BaseDocument, node_id: NodeId, cx: f32, cy: f32) -> bool {
+    let viewport = doc.viewport();
+    let scale = viewport.scale();
+    if scale <= 0.0 {
+        return false;
+    }
+    let viewport_width = viewport.window_size.0 as f32 / scale;
+    let viewport_height = viewport.window_size.1 as f32 / scale;
+    if !(0.0..=viewport_width).contains(&cx) || !(0.0..=viewport_height).contains(&cy) {
+        return false;
+    }
+    doc.hit(cx, cy)
+        .is_some_and(|hit| is_same_or_descendant(doc, hit.node_id, node_id))
+}
+
+/// Dispatch a pointer-modality click event on `doc_rc`.
+///
+/// When `node_id`'s center is inside the viewport and `doc.hit(cx, cy)` resolves to
+/// `node_id` or a descendant of `node_id`, drives Blitz's `EventDriver` through
+/// `PointerMove -> PointerDown(Main) -> PointerUp(Main)` so full pointer/mouse/focus/click
+/// ordering runs natively. When the node is occluded, off-viewport, or zero-sized, falls
+/// back to updating pointer focus modality (`FocusSource::Pointer`) and delivering `"click"`
+/// with `NativePointerData`.
 pub fn dispatch_click_rc(
     doc_rc: &Rc<RefCell<BaseDocument>>,
     node_id: NodeId,
     modifiers: Modifiers,
 ) -> bool {
+    let hit_ptr_coords = {
+        let doc = doc_rc.borrow();
+        if doc.get_node(node_id).is_none() {
+            return false;
+        }
+        get_node_center_coords(&doc, node_id).and_then(|(cx, cy)| {
+            can_hit_click_target(&doc, node_id, cx, cy)
+                .then(|| pointer_coords_from_client(&doc, cx, cy))
+        })
+    };
+
+    if let Some(ptr_coords) = hit_ptr_coords {
+        let mut doc_handle = Rc::clone(doc_rc);
+        let mut driver = EventDriver::new(
+            &mut doc_handle,
+            HostDioxusEventHandler {
+                doc_handle: Some(Rc::downgrade(doc_rc)),
+            },
+        );
+
+        let held = HELD_MOUSE_BUTTONS.with(|c| c.get());
+        let move_event = build_pointer_event(ptr_coords, MouseEventButton::Main, held, modifiers);
+        driver.handle_ui_event(UiEvent::untimed(UiEventData::PointerMove(move_event)));
+
+        let down_buttons = HELD_MOUSE_BUTTONS.with(|c| {
+            let next = c.get() | MouseEventButtons::from(MouseEventButton::Main);
+            c.set(next);
+            next
+        });
+        let down_event =
+            build_pointer_event(ptr_coords, MouseEventButton::Main, down_buttons, modifiers);
+        driver.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(down_event)));
+
+        let up_buttons = HELD_MOUSE_BUTTONS.with(|c| {
+            let next = c.get() & !MouseEventButtons::from(MouseEventButton::Main);
+            c.set(next);
+            next
+        });
+        let up_event =
+            build_pointer_event(ptr_coords, MouseEventButton::Main, up_buttons, modifiers);
+        driver.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(up_event)));
+
+        return true;
+    }
+
     let (old_dx, new_dx, click_dispatch) = {
         let mut doc = doc_rc.borrow_mut();
         if doc.get_node(node_id).is_none() {
@@ -2057,5 +2134,160 @@ mod tests {
                 .expect("dispatch_wheel_rc");
         assert_eq!(resolved_rc, target_a);
         assert_eq!(doc_rc.borrow().get_hover_node_id(), Some(target_a));
+    }
+
+    #[test]
+    fn dispatch_click_rc_visible_button_dispatches_full_pointer_sequence_and_pointer_focus() {
+        std::thread_local! {
+            static EVENT_LOG: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+        }
+        EVENT_LOG.with(|log| log.borrow_mut().clear());
+
+        #[component]
+        fn ClickSequenceApp() -> Element {
+            rsx! {
+                div {
+                    style: "width: 400px; height: 200px;",
+                    button {
+                        id: "visible-btn",
+                        style: "width: 120px; height: 40px;",
+                        onpointerdown: move |_| EVENT_LOG.with(|log| log.borrow_mut().push("pointerdown")),
+                        onmousedown: move |_| EVENT_LOG.with(|log| log.borrow_mut().push("mousedown")),
+                        onpointerup: move |_| EVENT_LOG.with(|log| log.borrow_mut().push("pointerup")),
+                        onmouseup: move |_| EVENT_LOG.with(|log| log.borrow_mut().push("mouseup")),
+                        onclick: move |_| EVENT_LOG.with(|log| log.borrow_mut().push("click")),
+                        "Click Me"
+                    }
+                }
+            }
+        }
+
+        let vdom = dioxus_vdom::VirtualDom::new(ClickSequenceApp);
+        let mut dx_doc = dioxus_native::DioxusDocument::new(
+            vdom,
+            blitz_dom::DocumentConfig {
+                viewport: Some(blitz_traits::shell::Viewport::new(
+                    400,
+                    200,
+                    1.0,
+                    Default::default(),
+                )),
+                ..Default::default()
+            },
+        );
+        dx_doc.initial_build();
+        dx_doc.inner_mut().resolve_at_time_origin();
+
+        let doc_rc = Rc::clone(&dx_doc.inner);
+        let btn_id = doc_rc
+            .borrow()
+            .query_selector("#visible-btn")
+            .unwrap()
+            .unwrap();
+
+        let runtime = dx_doc.vdom.runtime();
+        let _guard = dioxus_vdom::RuntimeGuard::new(Rc::clone(&runtime));
+
+        assert!(dispatch_click_rc(&doc_rc, btn_id, Modifiers::empty()));
+
+        let events = EVENT_LOG.with(|log| log.borrow().clone());
+        assert_eq!(
+            events,
+            vec!["pointerdown", "mousedown", "pointerup", "mouseup", "click"]
+        );
+        assert_eq!(doc_rc.borrow().get_focussed_node_id(), Some(btn_id));
+        assert!(!doc_rc.borrow().is_focus_visible(btn_id));
+        assert_eq!(
+            HELD_MOUSE_BUTTONS.with(|c| c.get()),
+            MouseEventButtons::None
+        );
+    }
+
+    #[test]
+    fn dispatch_click_rc_occluded_and_off_viewport_fallback_succeeds() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static OCCLUDED_CLICKS: AtomicUsize = AtomicUsize::new(0);
+        static OFF_VIEWPORT_CLICKS: AtomicUsize = AtomicUsize::new(0);
+
+        OCCLUDED_CLICKS.store(0, Ordering::SeqCst);
+        OFF_VIEWPORT_CLICKS.store(0, Ordering::SeqCst);
+
+        #[component]
+        fn FallbackClickApp() -> Element {
+            rsx! {
+                div {
+                    style: "position: relative; width: 400px; height: 200px;",
+                    button {
+                        id: "occluded-btn",
+                        style: "position: absolute; left: 20px; top: 20px; width: 120px; height: 40px; z-index: 1;",
+                        onclick: move |_| {
+                            OCCLUDED_CLICKS.fetch_add(1, Ordering::SeqCst);
+                        },
+                        "Occluded"
+                    }
+                    div {
+                        id: "occluder",
+                        style: "position: absolute; left: 0; top: 0; width: 200px; height: 100px; z-index: 10;",
+                        "Overlay"
+                    }
+                    button {
+                        id: "off-viewport-btn",
+                        style: "position: absolute; left: -9999px; top: -9999px; width: 1px; height: 1px;",
+                        onclick: move |_| {
+                            OFF_VIEWPORT_CLICKS.fetch_add(1, Ordering::SeqCst);
+                        },
+                        "Off-viewport"
+                    }
+                }
+            }
+        }
+
+        let vdom = dioxus_vdom::VirtualDom::new(FallbackClickApp);
+        let mut dx_doc = dioxus_native::DioxusDocument::new(
+            vdom,
+            blitz_dom::DocumentConfig {
+                viewport: Some(blitz_traits::shell::Viewport::new(
+                    400,
+                    200,
+                    1.0,
+                    Default::default(),
+                )),
+                ..Default::default()
+            },
+        );
+        dx_doc.initial_build();
+        dx_doc.inner_mut().resolve_at_time_origin();
+
+        let doc_rc = Rc::clone(&dx_doc.inner);
+        let (occluded_id, off_viewport_id) = {
+            let doc = doc_rc.borrow();
+            (
+                doc.query_selector("#occluded-btn").unwrap().unwrap(),
+                doc.query_selector("#off-viewport-btn").unwrap().unwrap(),
+            )
+        };
+
+        // Confirm hit-test misses both targets so the fallback path is exercised.
+        {
+            let doc = doc_rc.borrow();
+            let (ocx, ocy) = get_node_center_coords(&doc, occluded_id).unwrap();
+            assert!(!can_hit_click_target(&doc, occluded_id, ocx, ocy));
+            let (fx, fy) = get_node_center_coords(&doc, off_viewport_id).unwrap();
+            assert!(!can_hit_click_target(&doc, off_viewport_id, fx, fy));
+        }
+
+        let runtime = dx_doc.vdom.runtime();
+        let _guard = dioxus_vdom::RuntimeGuard::new(Rc::clone(&runtime));
+
+        assert!(dispatch_click_rc(&doc_rc, occluded_id, Modifiers::empty()));
+        assert_eq!(OCCLUDED_CLICKS.load(Ordering::SeqCst), 1);
+        assert_eq!(doc_rc.borrow().get_focussed_node_id(), Some(occluded_id));
+        assert!(!doc_rc.borrow().is_focus_visible(occluded_id));
+
+        assert!(dispatch_click_rc(&doc_rc, off_viewport_id, Modifiers::empty()));
+        assert_eq!(OFF_VIEWPORT_CLICKS.load(Ordering::SeqCst), 1);
+        assert_eq!(doc_rc.borrow().get_focussed_node_id(), Some(off_viewport_id));
+        assert!(!doc_rc.borrow().is_focus_visible(off_viewport_id));
     }
 }
