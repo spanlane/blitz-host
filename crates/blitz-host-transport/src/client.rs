@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 use blitz_host_protocol::{
     ActionRequest, ActionResponse, CaptureRequest, CaptureResponse, ControlRequest,
     ControlResponse, ElementTarget, HostDescriptor, InspectRequest, InspectResponse, KeyModifiers,
-    QueryRequest, QueryResponse, ScrollBlock, SettleRequest, SettleResponse,
+    QueryRequest, QueryResponse, ResizeRequest, ResizeResponse, ScrollBlock, SettleRequest,
+    SettleResponse,
 };
 use interprocess::TryClone;
 use interprocess::local_socket::Stream;
@@ -672,6 +673,31 @@ impl DebugClient {
             ControlResponse::Error(err) => Err(io::Error::other(err)),
             other => Err(io::Error::other(format!(
                 "Unexpected response variant for settle: {other:?}"
+            ))),
+        }
+    }
+
+    /// Resize the primary Blitz window to `width` x `height` logical CSS pixels.
+    pub fn resize(&mut self, width: u32, height: u32) -> io::Result<ResizeResponse> {
+        self.resize_window(None, width, height)
+    }
+
+    /// Resize a targeted Blitz window (or primary if None) to `width` x `height` logical CSS pixels.
+    pub fn resize_window(
+        &mut self,
+        window_id: Option<u64>,
+        width: u32,
+        height: u32,
+    ) -> io::Result<ResizeResponse> {
+        match self.send_request(ControlRequest::Resize(ResizeRequest {
+            window_id,
+            width,
+            height,
+        }))? {
+            ControlResponse::ResizeSuccess(resize_resp) => Ok(resize_resp),
+            ControlResponse::Error(err) => Err(io::Error::other(err)),
+            other => Err(io::Error::other(format!(
+                "Unexpected response variant for resize: {other:?}"
             ))),
         }
     }

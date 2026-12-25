@@ -20,6 +20,7 @@ SUBCOMMANDS:
     inspect [TARGET] [OPTIONS]     Inspect live window semantic DOM & layout tree (JSON)
     query <SELECTOR> [OPTIONS]     Query all matching elements in live DOM in document order (JSON)
     capture [TARGET] -o <FILE>     Capture live visual screenshot or node crop (mandatory -o, JSON)
+    resize <WIDTH> <HEIGHT>        Resize live window to logical CSS pixel dimensions (JSON)
     focus <TARGET> [OPTIONS]       Focus target element (auto-settles, JSON)
     scroll-into-view <TARGET> [OPTIONS]  Scroll target element into the viewport (JSON)
     set-value <TARGET> <VALUE>     Set text value of an input element (auto-settles, JSON)
@@ -572,6 +573,82 @@ OUTPUT:
     Prints QueryResponse JSON on stdout with matched elements in document order.
 "##
     );
+}
+
+fn print_resize_help() {
+    println!(
+        r##"blitz-host-resize: Resize a live Blitz window to logical CSS pixel dimensions.
+
+USAGE:
+    blitz-host resize <WIDTH> <HEIGHT> [OPTIONS] [DESCRIPTOR_PATH]
+
+ARGUMENTS:
+    <WIDTH>                  Target viewport width in logical CSS pixels (> 0)
+    <HEIGHT>                 Target viewport height in logical CSS pixels (> 0)
+    [DESCRIPTOR_PATH]        Path to host descriptor JSON (auto-discovered if omitted)
+
+OPTIONS:
+        --no-settle          Skip post-resize 2-frame settle wait
+        --pid <PID>          Target specific host process by OS process ID
+        --window <ID>        Target specific window ID (optional, defaults to primary window)
+    -h, --help               Print help information
+
+OUTPUT:
+    Automatically settles 2 VSync frames after resizing (unless --no-settle is set).
+    Prints typed ResizeResponse JSON on stdout.
+
+EXAMPLES:
+    blitz-host resize 390 844
+    blitz-host resize 768 1024 --pid 37462
+    blitz-host resize 1440 900 --no-settle
+"##
+    );
+}
+
+fn parse_resize_args(subargs: &[String]) -> Result<(u32, u32), String> {
+    let mut positional = Vec::new();
+    let mut skip_next = false;
+    for arg in subargs {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if arg == "--pid" || arg == "--window" || arg == "--window-id" {
+            skip_next = true;
+            continue;
+        }
+        if arg.starts_with("--pid=")
+            || arg.starts_with("--window=")
+            || arg.starts_with("--window-id=")
+            || arg.starts_with('-')
+            || is_explicit_descriptor_or_socket(arg)
+        {
+            continue;
+        }
+        positional.push(arg.as_str());
+    }
+
+    if positional.len() < 2 {
+        return Err(
+            "'resize' requires <WIDTH> and <HEIGHT> positional arguments (e.g. 'blitz-host resize 390 844')."
+                .to_string(),
+        );
+    }
+
+    let width = positional[0].parse::<u32>().map_err(|_| {
+        format!(
+            "Invalid <WIDTH> '{}': expected a non-negative integer",
+            positional[0]
+        )
+    })?;
+    let height = positional[1].parse::<u32>().map_err(|_| {
+        format!(
+            "Invalid <HEIGHT> '{}': expected a non-negative integer",
+            positional[1]
+        )
+    })?;
+
+    Ok((width, height))
 }
 
 fn parse_no_settle_flag(args: &[String]) -> bool {
@@ -1655,6 +1732,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("{}", serde_json::to_string_pretty(&resp)?);
             Ok(())
         }
+        "resize" => {
+            let subargs = &args[2..];
+            if subargs.iter().any(|a| a == "-h" || a == "--help") {
+                print_resize_help();
+                return Ok(());
+            }
+
+            let (width, height) = match parse_resize_args(subargs) {
+                Ok(dims) => dims,
+                Err(err) => {
+                    eprintln!("Error: {err}");
+                    eprintln!("Run 'blitz-host resize --help' for usage.");
+                    std::process::exit(1);
+                }
+            };
+
+            let window_id = parse_window_arg(subargs);
+            let selector = determine_selector(subargs);
+            let mut client = connect_cli_client(&selector);
+
+            eprintln!(
+                "Resizing window to {width}x{height} logical px (PID: {})...",
+                client.descriptor().pid
+            );
+            let resp = client.resize_window(window_id, width, height)?;
+            if resp.success && !parse_no_settle_flag(subargs) {
+                let _settle_res = client.settle_window(window_id, 2)?;
+            }
+            println!("{}", serde_json::to_string_pretty(&resp)?);
+            if !resp.success {
+                if let Some(msg) = &resp.message {
+                    eprintln!("Error: {msg}");
+                }
+                std::process::exit(1);
+            }
+            Ok(())
+        }
         "focus" => {
             let subargs = &args[2..];
             if subargs.iter().any(|a| a == "-h" || a == "--help") {
@@ -2112,5 +2226,30 @@ mod tests {
         assert!(!parse_no_settle_flag(&s(&["#btn"])));
         assert!(parse_no_settle_flag(&s(&["#btn", "--no-settle"])));
         assert!(parse_no_settle_flag(&s(&["Enter", "--no-settle"])));
+    }
+
+    #[test]
+    fn test_parse_resize_args() {
+        assert_eq!(parse_resize_args(&s(&["390", "844"])).unwrap(), (390, 844));
+        assert_eq!(
+            parse_resize_args(&s(&[
+                "768",
+                "1024",
+                "--pid",
+                "4321",
+                "--window",
+                "9",
+                "--no-settle"
+            ]))
+            .unwrap(),
+            (768, 1024)
+        );
+        assert_eq!(
+            parse_resize_args(&s(&["--pid=4321", "1440", "900", "/tmp/host.json"])).unwrap(),
+            (1440, 900)
+        );
+        assert!(parse_resize_args(&s(&["390"])).is_err());
+        assert!(parse_resize_args(&s(&["abc", "844"])).is_err());
+        assert!(parse_resize_args(&s(&["390", "-10"])).is_err());
     }
 }

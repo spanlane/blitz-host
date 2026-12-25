@@ -3,7 +3,9 @@ use std::sync::Mutex;
 use blitz_dom::BaseDocument;
 pub use blitz_host_bridge::ServiceResult;
 use blitz_host_bridge::{HostBridge, resolve_target_in_doc};
-use blitz_host_protocol::{ActionRequest, ActionResponse, HostDescriptor};
+use blitz_host_protocol::{
+    ActionRequest, ActionResponse, HostDescriptor, ResizeRequest, ResizeResponse,
+};
 use blitz_host_transport::DebugServer;
 
 static GLOBAL_HOST_CONTROL: Mutex<Option<HostControl>> = Mutex::new(None);
@@ -225,6 +227,69 @@ impl HostControl {
             && let Some(ctrl) = guard.as_mut()
         {
             return ctrl.poll_and_service_rc(doc_rc, current_frame, dispatch_action);
+        }
+        ServiceResult::default()
+    }
+
+    /// Polls and services pending control requests against an `Rc<RefCell<BaseDocument>>` with
+    /// an explicit window resize handler.
+    pub fn poll_and_service_rc_with_resize<F, R>(
+        &mut self,
+        doc_rc: &std::rc::Rc<std::cell::RefCell<BaseDocument>>,
+        current_frame: u64,
+        dispatch_action: F,
+        handle_resize: R,
+    ) -> ServiceResult
+    where
+        F: FnMut(
+            &ActionRequest,
+            &std::rc::Rc<std::cell::RefCell<BaseDocument>>,
+        ) -> Result<ActionResponse, String>,
+        R: FnMut(
+            &ResizeRequest,
+            &std::rc::Rc<std::cell::RefCell<BaseDocument>>,
+        ) -> ResizeResponse,
+    {
+        if self.server.descriptor().primary_document_id.is_none() {
+            let win_id = self.server.descriptor().primary_window_id;
+            let doc_id = doc_rc.borrow().id();
+            let _ = self.server.update_primary_window(win_id, Some(doc_id));
+        }
+        self.bridge.poll_and_service_rc_with_resize(
+            doc_rc,
+            current_frame,
+            dispatch_action,
+            handle_resize,
+        )
+    }
+
+    /// Services the process-global HostControl instance on the UI thread using an `Rc<RefCell<BaseDocument>>`
+    /// and an explicit window resize handler.
+    pub fn service_global_frame_rc_with_resize<F, R>(
+        doc_rc: &std::rc::Rc<std::cell::RefCell<BaseDocument>>,
+        current_frame: u64,
+        dispatch_action: F,
+        handle_resize: R,
+    ) -> ServiceResult
+    where
+        F: FnMut(
+            &ActionRequest,
+            &std::rc::Rc<std::cell::RefCell<BaseDocument>>,
+        ) -> Result<ActionResponse, String>,
+        R: FnMut(
+            &ResizeRequest,
+            &std::rc::Rc<std::cell::RefCell<BaseDocument>>,
+        ) -> ResizeResponse,
+    {
+        if let Ok(mut guard) = GLOBAL_HOST_CONTROL.lock()
+            && let Some(ctrl) = guard.as_mut()
+        {
+            return ctrl.poll_and_service_rc_with_resize(
+                doc_rc,
+                current_frame,
+                dispatch_action,
+                handle_resize,
+            );
         }
         ServiceResult::default()
     }

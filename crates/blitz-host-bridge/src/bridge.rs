@@ -2,7 +2,8 @@ use std::sync::mpsc::Receiver;
 
 use blitz_dom::BaseDocument;
 use blitz_host_protocol::{
-    ActionRequest, ActionResponse, ControlRequest, ControlResponse, SettleResponse,
+    ActionRequest, ActionResponse, ControlRequest, ControlResponse, ResizeRequest, ResizeResponse,
+    SettleResponse,
 };
 use blitz_host_transport::ControlBridgeRequest;
 
@@ -31,6 +32,18 @@ struct PendingSettle {
     bridge_req: ControlBridgeRequest,
     target_frame: u64,
     requested_frames: u32,
+}
+
+fn default_unconfigured_resize_response(req: &ResizeRequest) -> ResizeResponse {
+    ResizeResponse {
+        success: false,
+        logical_width: req.width,
+        logical_height: req.height,
+        physical_width: 0,
+        physical_height: 0,
+        scale_factor: 1.0,
+        message: Some("Resize handler not configured".into()),
+    }
 }
 
 /// The running-host bridge adapter.
@@ -66,10 +79,23 @@ impl HostBridge {
         &mut self,
         doc: &mut BaseDocument,
         current_frame: u64,
+        dispatch_action: impl FnMut(&ActionRequest, &mut BaseDocument) -> Result<ActionResponse, String>,
+    ) -> ServiceResult {
+        self.poll_and_service_with_resize(doc, current_frame, dispatch_action, |req, _doc| {
+            default_unconfigured_resize_response(req)
+        })
+    }
+
+    /// Non-blocking check for pending requests with full act + resize + settle + frame support.
+    pub fn poll_and_service_with_resize(
+        &mut self,
+        doc: &mut BaseDocument,
+        current_frame: u64,
         mut dispatch_action: impl FnMut(
             &ActionRequest,
             &mut BaseDocument,
         ) -> Result<ActionResponse, String>,
+        mut handle_resize: impl FnMut(&ResizeRequest, &mut BaseDocument) -> ResizeResponse,
     ) -> ServiceResult {
         let mut responded = 0;
         let mut needs_redraw = false;
@@ -132,6 +158,14 @@ impl HostBridge {
                     bridge_req.respond(ControlResponse::Query(response));
                     responded += 1;
                 }
+                ControlRequest::Resize(resize_req) => {
+                    let response = handle_resize(resize_req, doc);
+                    if response.success {
+                        needs_redraw = true;
+                    }
+                    bridge_req.respond(ControlResponse::ResizeSuccess(response));
+                    responded += 1;
+                }
             }
         }
 
@@ -149,10 +183,33 @@ impl HostBridge {
         &mut self,
         doc_rc: &std::rc::Rc<std::cell::RefCell<BaseDocument>>,
         current_frame: u64,
+        dispatch_action: impl FnMut(
+            &ActionRequest,
+            &std::rc::Rc<std::cell::RefCell<BaseDocument>>,
+        ) -> Result<ActionResponse, String>,
+    ) -> ServiceResult {
+        self.poll_and_service_rc_with_resize(
+            doc_rc,
+            current_frame,
+            dispatch_action,
+            |req, _doc_rc| default_unconfigured_resize_response(req),
+        )
+    }
+
+    /// Non-blocking check for pending requests backed by an `Rc<RefCell<BaseDocument>>` with
+    /// an explicit window resize handler.
+    pub fn poll_and_service_rc_with_resize(
+        &mut self,
+        doc_rc: &std::rc::Rc<std::cell::RefCell<BaseDocument>>,
+        current_frame: u64,
         mut dispatch_action: impl FnMut(
             &ActionRequest,
             &std::rc::Rc<std::cell::RefCell<BaseDocument>>,
         ) -> Result<ActionResponse, String>,
+        mut handle_resize: impl FnMut(
+            &ResizeRequest,
+            &std::rc::Rc<std::cell::RefCell<BaseDocument>>,
+        ) -> ResizeResponse,
     ) -> ServiceResult {
         let mut responded = 0;
         let mut needs_redraw = false;
@@ -220,6 +277,14 @@ impl HostBridge {
                         crate::target::query_nodes_in_doc(&doc, query_req)
                     };
                     bridge_req.respond(ControlResponse::Query(response));
+                    responded += 1;
+                }
+                ControlRequest::Resize(resize_req) => {
+                    let response = handle_resize(resize_req, doc_rc);
+                    if response.success {
+                        needs_redraw = true;
+                    }
+                    bridge_req.respond(ControlResponse::ResizeSuccess(response));
                     responded += 1;
                 }
             }

@@ -710,6 +710,40 @@ pub struct CaptureResponse {
 /// Type alias for backward compatibility.
 pub type CaptureMetadataResponse = CaptureResponse;
 
+/// Request to resize the live Blitz window surface and viewport.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResizeRequest {
+    /// Optional target window handle (falls back to primary window if None).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_id: Option<u64>,
+    /// Target viewport width in logical CSS pixels.
+    pub width: u32,
+    /// Target viewport height in logical CSS pixels.
+    pub height: u32,
+}
+
+/// Result of resizing the live Blitz window surface and viewport.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResizeResponse {
+    /// Whether the resize request succeeded.
+    pub success: bool,
+    /// Effective logical width in CSS pixels.
+    pub logical_width: u32,
+    /// Effective logical height in CSS pixels.
+    pub logical_height: u32,
+    /// Effective physical surface width in device pixels.
+    pub physical_width: u32,
+    /// Effective physical surface height in device pixels.
+    pub physical_height: u32,
+    /// Active display scale factor (physical / logical).
+    pub scale_factor: f64,
+    /// Optional status or failure message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
 /// Top-level control request envelope forwarded across the transport.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload", rename_all = "camelCase")]
@@ -724,6 +758,8 @@ pub enum ControlRequest {
     Capture(CaptureRequest),
     /// Query all matching elements in the DOM.
     Query(QueryRequest),
+    /// Resize the live window surface and viewport.
+    Resize(ResizeRequest),
 }
 
 impl ControlRequest {
@@ -734,7 +770,7 @@ impl ControlRequest {
             Self::Act(req) => req.target(),
             Self::Capture(req) => req.target(),
             Self::Query(req) => req.scope.clone(),
-            Self::Settle(_) => None,
+            Self::Settle(_) | Self::Resize(_) => None,
         }
     }
 }
@@ -754,6 +790,8 @@ pub enum ControlResponse {
     CaptureSuccess(CaptureResponse),
     /// Successful multi-match DOM query.
     Query(QueryResponse),
+    /// Result of a window resize request.
+    ResizeSuccess(ResizeResponse),
     /// Error encountered during request processing.
     Error(String),
 }
@@ -1164,5 +1202,55 @@ mod tests {
         assert!(resp_json.contains("\"status\":\"query\""));
         let resp_parsed: ControlResponse = serde_json::from_str(&resp_json).unwrap();
         assert_eq!(resp, resp_parsed);
+    }
+
+    #[test]
+    fn resize_control_envelope_roundtrip() {
+        let req = ControlRequest::Resize(ResizeRequest {
+            window_id: Some(7),
+            width: 390,
+            height: 844,
+        });
+        assert_eq!(req.target(), None);
+        let req_json = serde_json::to_string(&req).unwrap();
+        assert!(req_json.contains("\"type\":\"resize\""));
+        assert!(req_json.contains("\"windowId\":7"));
+        assert!(req_json.contains("\"width\":390"));
+        assert!(req_json.contains("\"height\":844"));
+        let req_parsed: ControlRequest = serde_json::from_str(&req_json).unwrap();
+        assert_eq!(req, req_parsed);
+
+        let ok_resp = ControlResponse::ResizeSuccess(ResizeResponse {
+            success: true,
+            logical_width: 390,
+            logical_height: 844,
+            physical_width: 780,
+            physical_height: 1688,
+            scale_factor: 2.0,
+            message: Some("Resized window".into()),
+        });
+        let ok_json = serde_json::to_string(&ok_resp).unwrap();
+        assert!(ok_json.contains("\"status\":\"resizeSuccess\""));
+        assert!(ok_json.contains("\"logicalWidth\":390"));
+        assert!(ok_json.contains("\"logicalHeight\":844"));
+        assert!(ok_json.contains("\"physicalWidth\":780"));
+        assert!(ok_json.contains("\"physicalHeight\":1688"));
+        assert!(ok_json.contains("\"scaleFactor\":2.0"));
+        let ok_parsed: ControlResponse = serde_json::from_str(&ok_json).unwrap();
+        assert_eq!(ok_resp, ok_parsed);
+
+        let err_resp = ControlResponse::ResizeSuccess(ResizeResponse {
+            success: false,
+            logical_width: 0,
+            logical_height: 844,
+            physical_width: 0,
+            physical_height: 0,
+            scale_factor: 2.0,
+            message: Some("Invalid resize dimensions: 0x844".into()),
+        });
+        let err_json = serde_json::to_string(&err_resp).unwrap();
+        assert!(err_json.contains("\"success\":false"));
+        let err_parsed: ControlResponse = serde_json::from_str(&err_json).unwrap();
+        assert_eq!(err_resp, err_parsed);
     }
 }

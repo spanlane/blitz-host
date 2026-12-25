@@ -450,4 +450,119 @@ mod tests {
             Some("popover-content")
         );
     }
+
+    #[test]
+    fn test_bridge_resize_rc_with_handler_and_default_fallback() {
+        use blitz_host_protocol::{ControlRequest, ControlResponse, ResizeRequest, ResizeResponse};
+        use blitz_host_transport::ControlBridgeRequest;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use std::sync::mpsc::{channel, sync_channel};
+
+        let doc_rc = Rc::new(RefCell::new(BaseDocument::new(DocumentConfig::default())));
+        let (tx, rx) = channel::<ControlBridgeRequest>();
+        let mut bridge = HostBridge::new(rx);
+
+        // 1. Default poll_and_service_rc_with returns "Resize handler not configured" without redraw
+        let (unconf_tx, unconf_rx) = sync_channel(1);
+        tx.send(ControlBridgeRequest {
+            request: ControlRequest::Resize(ResizeRequest {
+                window_id: None,
+                width: 390,
+                height: 844,
+            }),
+            reply: unconf_tx,
+        })
+        .unwrap();
+
+        let res_unconf = bridge.poll_and_service_rc_with(&doc_rc, 1, |_, _| Err("no actions".into()));
+        assert_eq!(res_unconf.responded, 1);
+        assert!(!res_unconf.needs_redraw);
+        match unconf_rx.recv().unwrap() {
+            ControlResponse::ResizeSuccess(r) => {
+                assert!(!r.success);
+                assert_eq!(r.message.as_deref(), Some("Resize handler not configured"));
+            }
+            other => panic!("expected ResizeSuccess, got {other:?}"),
+        }
+
+        // 2. Configured resize handler succeeding sets needs_redraw = true and updates viewport
+        let (ok_tx, ok_rx) = sync_channel(1);
+        tx.send(ControlBridgeRequest {
+            request: ControlRequest::Resize(ResizeRequest {
+                window_id: Some(1),
+                width: 390,
+                height: 844,
+            }),
+            reply: ok_tx,
+        })
+        .unwrap();
+
+        let res_ok = bridge.poll_and_service_rc_with_resize(
+            &doc_rc,
+            2,
+            |_, _| Err("no actions".into()),
+            |req, doc_rc| {
+                let phys_w = req.width * 2;
+                let phys_h = req.height * 2;
+                doc_rc.borrow_mut().viewport_mut().window_size = (phys_w, phys_h);
+                ResizeResponse {
+                    success: true,
+                    logical_width: req.width,
+                    logical_height: req.height,
+                    physical_width: phys_w,
+                    physical_height: phys_h,
+                    scale_factor: 2.0,
+                    message: None,
+                }
+            },
+        );
+        assert_eq!(res_ok.responded, 1);
+        assert!(res_ok.needs_redraw);
+        assert_eq!(doc_rc.borrow().viewport().window_size, (780, 1688));
+        match ok_rx.recv().unwrap() {
+            ControlResponse::ResizeSuccess(r) => {
+                assert!(r.success);
+                assert_eq!(r.logical_width, 390);
+                assert_eq!(r.logical_height, 844);
+                assert_eq!(r.physical_width, 780);
+                assert_eq!(r.physical_height, 1688);
+                assert_eq!(r.scale_factor, 2.0);
+            }
+            other => panic!("expected ResizeSuccess, got {other:?}"),
+        }
+
+        // 3. Configured resize handler returning success=false does not set needs_redraw
+        let (zero_tx, zero_rx) = sync_channel(1);
+        tx.send(ControlBridgeRequest {
+            request: ControlRequest::Resize(ResizeRequest {
+                window_id: None,
+                width: 0,
+                height: 844,
+            }),
+            reply: zero_tx,
+        })
+        .unwrap();
+
+        let res_zero = bridge.poll_and_service_rc_with_resize(
+            &doc_rc,
+            3,
+            |_, _| Err("no actions".into()),
+            |req, _| ResizeResponse {
+                success: false,
+                logical_width: req.width,
+                logical_height: req.height,
+                physical_width: 0,
+                physical_height: 0,
+                scale_factor: 2.0,
+                message: Some("Invalid dimensions".into()),
+            },
+        );
+        assert_eq!(res_zero.responded, 1);
+        assert!(!res_zero.needs_redraw);
+        match zero_rx.recv().unwrap() {
+            ControlResponse::ResizeSuccess(r) => assert!(!r.success),
+            other => panic!("expected ResizeSuccess, got {other:?}"),
+        }
+    }
 }

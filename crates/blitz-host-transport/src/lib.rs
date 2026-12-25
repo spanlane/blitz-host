@@ -99,4 +99,49 @@ mod tests {
         server_thread.join().unwrap();
         server.shutdown();
     }
+
+    #[test]
+    fn test_transport_roundtrip_resize_window() {
+        use blitz_host_protocol::ResizeResponse;
+
+        let (server, rx) =
+            DebugServer::start("test-blitz-resize", "0.1.0").expect("server must start");
+        let descriptor = server.descriptor().clone();
+
+        let server_thread = thread::spawn(move || {
+            let req = rx.recv().expect("must receive resize request");
+            let (width, height) = match &req.request {
+                ControlRequest::Resize(resize_req) => {
+                    assert_eq!(resize_req.window_id, Some(5));
+                    assert_eq!(resize_req.width, 390);
+                    assert_eq!(resize_req.height, 844);
+                    (resize_req.width, resize_req.height)
+                }
+                other => panic!("Unexpected request: {other:?}"),
+            };
+            req.respond(ControlResponse::ResizeSuccess(ResizeResponse {
+                success: true,
+                logical_width: width,
+                logical_height: height,
+                physical_width: width * 2,
+                physical_height: height * 2,
+                scale_factor: 2.0,
+                message: Some("resized".into()),
+            }));
+        });
+
+        let mut client = DebugClient::connect(descriptor).expect("client must connect");
+        let resp = client
+            .resize_window(Some(5), 390, 844)
+            .expect("resize_window must succeed");
+        assert!(resp.success);
+        assert_eq!(resp.logical_width, 390);
+        assert_eq!(resp.logical_height, 844);
+        assert_eq!(resp.physical_width, 780);
+        assert_eq!(resp.physical_height, 1688);
+        assert_eq!(resp.scale_factor, 2.0);
+
+        server_thread.join().unwrap();
+        server.shutdown();
+    }
 }

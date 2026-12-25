@@ -27,16 +27,23 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use blitz_host_protocol::ResizeResponse;
 use dioxus_native::prelude::*;
+use dioxus_native::winit::dpi::{LogicalSize, Size};
 use dioxus_native::winit::event::WindowEvent;
+use dioxus_native::winit::window::Window;
 
 use crate::host::{HostControl, ServiceResult};
 
 fn service_turn(
     doc_rc: &Rc<std::cell::RefCell<blitz_dom::BaseDocument>>,
     frame: u64,
+    window: &dyn Window,
 ) -> ServiceResult {
-    HostControl::service_global_frame_rc(doc_rc, frame, |action_req, doc_rc| {
+    HostControl::service_global_frame_rc_with_resize(
+        doc_rc,
+        frame,
+        |action_req, doc_rc| {
         HostControl::handle_action_rc(
             action_req,
             doc_rc,
@@ -200,6 +207,52 @@ fn service_turn(
                 .map(|nid| nid.as_u64())
             },
         )
+    },
+    |resize_req, doc_rc| {
+        let scale = window.scale_factor();
+        if resize_req.width == 0 || resize_req.height == 0 {
+            return ResizeResponse {
+                success: false,
+                logical_width: resize_req.width,
+                logical_height: resize_req.height,
+                physical_width: 0,
+                physical_height: 0,
+                scale_factor: scale,
+                message: Some(format!(
+                    "Invalid resize dimensions: {}x{} (width and height must be > 0)",
+                    resize_req.width, resize_req.height
+                )),
+            };
+        }
+
+        let requested = Size::Logical(LogicalSize::new(
+            resize_req.width as f64,
+            resize_req.height as f64,
+        ));
+        let (phys_w, phys_h) = match window.request_surface_size(requested) {
+            Some(phys) if phys.width > 0 && phys.height > 0 => (phys.width, phys.height),
+            _ => (
+                (resize_req.width as f64 * scale).round() as u32,
+                (resize_req.height as f64 * scale).round() as u32,
+            ),
+        };
+        {
+            let mut doc = doc_rc.borrow_mut();
+            doc.viewport_mut().window_size = (phys_w, phys_h);
+        }
+        window.request_redraw();
+        ResizeResponse {
+            success: true,
+            logical_width: resize_req.width,
+            logical_height: resize_req.height,
+            physical_width: phys_w,
+            physical_height: phys_h,
+            scale_factor: scale,
+            message: Some(format!(
+                "Resized window to {}x{} logical ({}x{} physical @ {:.2}x)",
+                resize_req.width, resize_req.height, phys_w, phys_h, scale
+            )),
+        }
     })
 }
 
@@ -280,7 +333,7 @@ pub fn BlitzHost(children: Element) -> Element {
                 let frame = frame_counter_for_event.get() + 1;
                 frame_counter_for_event.set(frame);
                 let doc_rc = handle.base_document();
-                let result = service_turn(&doc_rc, frame);
+                let result = service_turn(&doc_rc, frame, window_for_event.as_ref());
                 if result.needs_redraw {
                     window_for_event.request_redraw();
                 }

@@ -30,7 +30,8 @@ pub use host::{
 pub use blitz_host_protocol::{
     ActionRequest, ActionResponse, CaptureMetadataResponse, CaptureRequest, CaptureResponse,
     ControlRequest, ControlResponse, HostDescriptor, InspectRequest, InspectResponse, QueryMatch,
-    QueryRequest, QueryResponse, ScrollBlock, SettleRequest, SettleResponse,
+    QueryRequest, QueryResponse, ResizeRequest, ResizeResponse, ScrollBlock, SettleRequest,
+    SettleResponse,
 };
 pub use blitz_host_transport::DebugClient;
 
@@ -41,7 +42,7 @@ pub mod prelude {
     };
     pub use crate::protocol::{
         ActionRequest, ActionResponse, InspectRequest, InspectResponse, QueryMatch, QueryRequest,
-        QueryResponse, ScrollBlock, SettleRequest, SettleResponse,
+        QueryResponse, ResizeRequest, ResizeResponse, ScrollBlock, SettleRequest, SettleResponse,
     };
 
     #[cfg(feature = "dioxus-native")]
